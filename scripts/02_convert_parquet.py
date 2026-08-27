@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Convert every extracted FDC CSV to Parquet, and flatten OFF's struct/array text
-fields into a single search-text Parquet file (used by every downstream stage)."""
+"""Convert every extracted FDC CSV to Parquet.
+
+Also flatten the catalog's struct and array text fields into one search-text Parquet
+file. Every downstream stage reads that file."""
 
 from __future__ import annotations
 

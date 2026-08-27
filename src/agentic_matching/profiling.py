@@ -1,5 +1,5 @@
 """Corpus-wide profiling: token document-frequency and categorical field distributions
-computed once over the *full* FNDDS and OFF datasets.
+computed once over the *full* FNDDS and catalog datasets.
 """
 
 from __future__ import annotations
@@ -148,48 +148,50 @@ def _category_freq(kind: Literal["catalog_categories_tags", "fndds_wweia", "bran
 
 
 def catalog_doc_count(side: Side, token: str) -> int:
-    """Exact number of `side` records whose text contains `token` (>= 4 chars,
-    case-insensitive), or 0 if it wasn't frequent enough to have been persisted."""
+    """Return the exact number of `side` records whose text contains `token` (>= 4
+    chars, case-insensitive), or 0 if it wasn't frequent enough to have been
+    persisted."""
     return _token_doc_freq(side).get(token.lower(), 0)
 
 
 # Empirically-tuned absolute doc-count floor for treating a large-catalog-side token as
-# "too generic to be a useful standalone keyword": at OFF's ~4.66M-row scale a token
-# needs a *count*, not just a top-K rank, to reliably catch generic words -- a fixed
+# "too generic to be a useful standalone keyword". At the catalog's ~4.66M-row scale a token
+# needs a *count*, not just a top-K rank, to reliably catch generic words: a fixed
 # top-K list let some equally-broad terms (e.g. "green"/"black", each matching ~19-23K
 # records) rank just outside the cutoff while still being just as harmful to block size
 # as the ones that made the list. There is deliberately no equivalent bar for FNDDS:
 # FNDDS only has ~5.4K rows total, so even a keyword matching a large share of it is not
-# a memory risk, and applying a large-catalog genericness bar there only rejects
+# a memory risk, and applying a large-catalog genericness bar there would only reject
 # perfectly good FNDDS keywords (e.g. "cooked", "canned") for no safety benefit.
 #
 # Expressed as a FRACTION of catalog size, not a fixed absolute number, so a future
 # catalog of a different scale gets a bar that means the same thing (a token common
-# enough to be structurally useless as a standalone keyword) rather than either OFF's
-# literal 15,000 always being either too strict (a much smaller catalog) or too loose (a
-# much larger one). Calibrated so `generic_term_min_doc_count("catalog")` reproduces OFF's
-# original, verified 15,000 threshold almost exactly (15,000 / 4,660,206 real OFF rows).
+# enough to be structurally useless as a standalone keyword), rather than the catalog's literal
+# 15,000 being too strict for a much smaller catalog or too loose for a much larger
+# one. Calibrated so `generic_term_min_doc_count("catalog")` reproduces the catalog's original,
+# verified 15,000 threshold almost exactly (15,000 / 4,660,206 real catalog rows, OFF at calibration time).
 GENERIC_TERM_MIN_DOC_COUNT_FRACTION = 15_000 / 4_660_206
 # A tiny catalog (a handful of thousand rows, like FNDDS itself) would otherwise get a
-# near-zero threshold from the fraction alone -- this floor keeps the bar meaningful
-# even then. Deliberately far below OFF's real threshold; it only matters for a catalog
+# near-zero threshold from the fraction alone; this floor keeps the bar meaningful even
+# then. Deliberately far below the catalog's real threshold: it only matters for a catalog
 # small enough that the fraction alone would round below it.
 GENERIC_TERM_MIN_DOC_COUNT_FLOOR = 500
 
 
 def generic_term_min_doc_count(side: Side) -> int:
-    """The absolute doc-count floor for `high_frequency_terms(side, min_doc_count=...)`
-    -- derived from `side`'s own catalog size (see GENERIC_TERM_MIN_DOC_COUNT_FRACTION's
-    docstring), not a number tuned for one specific catalog's scale."""
+    """Return the absolute doc-count floor for
+    `high_frequency_terms(side, min_doc_count=...)`, derived from `side`'s own catalog
+    size (see GENERIC_TERM_MIN_DOC_COUNT_FRACTION's docstring), not a number tuned for
+    one specific catalog's scale."""
     return max(GENERIC_TERM_MIN_DOC_COUNT_FLOOR, round(n_records(side) * GENERIC_TERM_MIN_DOC_COUNT_FRACTION))
 
 
 def _rank_terms(
     freq: dict[str, int], n: int, k: int, min_len: int, min_doc_count: int | None, max_terms: int
 ) -> list[dict[str, Any]]:
-    """Pure filter/sort/format logic, split out from `high_frequency_terms` so it's
-    testable against a small synthetic frequency table without needing the built
-    profiling artifact (which requires the full data pipeline to have been run)."""
+    """Pure filter/sort/format logic, split out from `high_frequency_terms` so it can
+    be tested against a small synthetic frequency table without needing the built
+    profiling artifact, which requires the full data pipeline to have been run."""
     candidates = [(tok, c) for tok, c in freq.items() if len(tok) >= min_len]
     if min_doc_count is not None:
         candidates = [(tok, c) for tok, c in candidates if c >= min_doc_count]
@@ -202,14 +204,15 @@ def _rank_terms(
 def high_frequency_terms(
     side: Side, k: int = 40, min_len: int = 4, min_doc_count: int | None = None, max_terms: int = 200
 ) -> list[dict[str, Any]]:
-    """Catalog-wide common tokens on `side`, with their document count and fraction of
-    the catalog -- meant to be shown to the LLM (and, for `side="catalog"`, used by
-    llm/mock.py) as terms that are too generic to usefully narrow a block down on their
-    own, whatever block is being proposed.
+    """Return catalog-wide common tokens on `side`, with their document count and
+    fraction of the catalog. Meant to be shown to the LLM (and, for `side="catalog"`,
+    used by llm/mock.py) as terms that are too generic to usefully narrow a block down
+    on their own, whatever block is being proposed.
 
-    With `min_doc_count` given, returns every token at or above that absolute count
-    (capped at `max_terms`) rather than a fixed top-`k` -- see `OFF_GENERIC_TERM_MIN_DOC_COUNT`.
-    Without it, simply the top-`k` most frequent tokens (informational; not a safety bar).
+    With `min_doc_count` given, return every token at or above that absolute count
+    (capped at `max_terms`) rather than a fixed top-`k`; see
+    `OFF_GENERIC_TERM_MIN_DOC_COUNT`. Without it, return simply the top-`k` most
+    frequent tokens (informational, not a safety bar).
     """
     return _rank_terms(_token_doc_freq(side), n_records(side), k, min_len, min_doc_count, max_terms)
 
@@ -217,8 +220,8 @@ def high_frequency_terms(
 def top_category_values(
     kind: Literal["catalog_categories_tags", "fndds_wweia", "branded_food_category"], k: int = 20
 ) -> list[dict[str, Any]]:
-    """The `k` most common values of a categorical field, for grounding matching
-    attribute proposals in values that actually occur in the data."""
+    """Return the `k` most common values of a categorical field, for grounding
+    matching attribute proposals in values that actually occur in the data."""
     freq = _category_freq(kind)
     top = sorted(freq.items(), key=lambda kv: -kv[1])[:k]
     return [{"value": v, "doc_count": c} for v, c in top]

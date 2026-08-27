@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download + unzip FNDDS, SR Legacy, Foundation Foods, and Branded Foods CSVs."""
+"""Download and unzip the FNDDS, SR Legacy, Foundation Foods, and Branded Foods CSVs."""
 
 from __future__ import annotations
 

@@ -1,8 +1,8 @@
 from agentic_matching.profiling import _rank_terms
 
-# Synthetic frequency table -- these tests exercise the pure filter/sort/format logic
-# only, so they don't require the full data pipeline (download/convert/build) to have
-# been run first, unlike profiling.build()'s output.
+# This is a synthetic frequency table. These tests exercise only the pure
+# filter/sort/format logic. They do not require the full data pipeline
+# (download/convert/build) to run first, unlike profiling.build()'s output.
 FREQ = {"yogurt": 200, "greek": 80, "protein": 5000, "rice": 3000, "abc": 50, "milk": 900}
 N = 10_000
 
@@ -16,7 +16,7 @@ def test_min_doc_count_excludes_below_floor():
 def test_min_doc_count_includes_at_or_above_floor():
     terms = _rank_terms(FREQ, N, k=40, min_len=4, min_doc_count=3000, max_terms=200)
     names = {t["term"] for t in terms}
-    assert names == {"protein", "rice"}  # rice is exactly at the floor
+    assert names == {"protein", "rice"}  # rice is exactly at the floor value
 
 
 def test_top_k_mode_ignores_min_doc_count_when_unset():

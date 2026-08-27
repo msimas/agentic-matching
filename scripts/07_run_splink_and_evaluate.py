@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Run the bounded linking agent loop for a block: train splink -> check degeneracy ->
-score against the Branded<->OFF holdout proxy -> LLM revises attributes -> retrain."""
+"""Run the bounded linking agent loop for a block.
+
+Each round: train splink, check for degeneracy, score against the
+Branded<->catalog holdout proxy, let the LLM revise attributes, then retrain."""
 
 from __future__ import annotations
 
@@ -20,9 +22,8 @@ def main(
     configure_logging()
     if block not in BLOCKS:
         raise typer.BadParameter(f"--block must be one of {BLOCKS}, got {block!r}")
-    # Built here (not left for run_linking_agent to create internally) so this script
-    # can echo the real usage total below -- an internally-created client would go out
-    # of scope with no way to read its usage_totals back out.
+    # Create the client here, not inside run_linking_agent, so we can read its
+    # usage_totals after the run and echo them below.
     client = get_llm_client()
     rounds = run_linking_agent(block, client=client)
     for r in rounds:
@@ -39,7 +40,7 @@ def main(
     if rounds:
         last = rounds[-1]
         typer.echo(
-            f"final deliverable: {last.n_final_matches} OFF records with a best FNDDS "
+            f"final deliverable: {last.n_final_matches} catalog records with a best FNDDS "
             f"match attached -> {last.final_matches_csv}"
         )
     u = client.usage_totals

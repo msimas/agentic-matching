@@ -6,10 +6,10 @@ from agentic_matching.llm.server import OllamaServerManager, get_server_manager
 
 
 def _settings(**kwargs) -> LLMSettings:
-    """LLMSettings reads the real project .env by default (env_file=".env"), so a
-    dev's actual local settings (e.g. a customized LLM_MODEL) would otherwise leak into
-    these tests, which want to check pure class defaults + explicit overrides in
-    isolation. `_env_file=None` disables that file lookup for just this instance
+    """LLMSettings reads the real project .env by default (env_file=".env").
+    A dev's local settings, e.g. a customized LLM_MODEL, would otherwise leak into
+    these tests. These tests want to check pure class defaults and explicit overrides
+    in isolation. `_env_file=None` disables the file lookup for just this instance,
     without touching real process env vars."""
     return LLMSettings(_env_file=None, **kwargs)
 
@@ -19,9 +19,9 @@ def test_get_server_manager_returns_ollama_manager():
 
 
 def test_get_server_manager_uses_module_default_when_no_settings_given(monkeypatch):
-    # Shouldn't raise -- falls back to the module-level llm_settings. The real
-    # project .env's LLM_DEVICE (e.g. "databricks") shouldn't affect this: swap the
-    # module-level singleton for an isolated ollama-device instance for this check.
+    # Should not raise. Falls back to the module-level llm_settings.
+    # The real project .env's LLM_DEVICE, e.g. "databricks", must not affect this,
+    # so swap the module-level singleton for an isolated ollama-device instance.
     monkeypatch.setattr(server_module, "llm_settings", _settings(device="ollama"))
     manager = get_server_manager()
     assert isinstance(manager, OllamaServerManager)
@@ -33,8 +33,8 @@ def test_get_server_manager_rejects_mock_device():
 
 
 def test_get_server_manager_rejects_databricks_device():
-    # Databricks Model Serving is always an already-running cloud service -- nothing
-    # for get_server_manager to start/stop, same rationale as mock.
+    # Databricks Model Serving is always an already-running cloud service.
+    # There is nothing for get_server_manager to start or stop, same as mock.
     with pytest.raises(ValueError):
         get_server_manager(_settings(device="databricks"))
 

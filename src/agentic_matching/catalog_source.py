@@ -3,17 +3,17 @@ whichever food-product database FNDDS is being connected to (Open Food Facts tod
 eventually a proprietary retail catalog, per README's `best_match_per_catalog` note that
 "nothing about this assumes OFF specifically").
 
-FNDDS itself is NOT given a matching adapter -- that's a deliberate asymmetry, not an
+FNDDS itself is NOT given a matching adapter. That is a deliberate asymmetry, not an
 oversight: FNDDS is the fixed anchor side in every real use case this project targets
 (~5.4K rows, no struct/array flattening needed, no scale-tuned constants), while the
 "other side" is what's expected to vary. Forcing FNDDS into the same abstraction would
-be symmetry for its own sake, adding indirection with no current benefit.
+add indirection for symmetry's own sake, with no current benefit.
 
 Every blocking/attributes/linking/profiling/calibration consumer that used to hardcode
 an OFF-specific path, column name, or scale constant should instead read it from
 `ACTIVE_CATALOG_SOURCE` (module-level, swappable in tests via a different
-`CatalogSource` instance -- see tests/test_catalog_source_abstraction.py for a
-synthetic second instantiation that validates this actually generalizes, not just that
+`CatalogSource` instance; see tests/test_catalog_source_abstraction.py for a synthetic
+second instantiation that validates this actually generalizes, not just that
 OFF-with-new-names still works).
 """
 
@@ -32,7 +32,7 @@ class CatalogSource:
     display_name: str
     # Raw, as-downloaded parquet export for this catalog.
     raw_parquet: Path
-    # Precomputed flat-text view (see `flatten_sql`) -- built once so blocking/matching
+    # Precomputed flat-text view (see `flatten_sql`), built once so blocking/matching
     # stages don't repeatedly pay a struct/array-extraction cost over a large catalog.
     search_text_parquet: Path
     # Column names as they appear in `search_text_parquet` (post-flatten).
@@ -47,12 +47,12 @@ class CatalogSource:
     brand_col: str | None
     search_text_col: str
     # Absolute doc-count floor for "too generic a term to be a useful standalone
-    # keyword" (see profiling.py's high_frequency_terms) -- None means the caller
-    # should derive one from this catalog's own row count instead of using a fixed
-    # number tuned for a different catalog's scale (see
+    # keyword" (see profiling.py's high_frequency_terms). None means the caller should
+    # derive one from this catalog's own row count instead of using a fixed number
+    # tuned for a different catalog's scale (see
     # profiling.GENERIC_TERM_MIN_DOC_COUNT_FRACTION).
     generic_term_min_doc_count: int | None
-    # Builds this catalog's `search_text_parquet` from `raw_parquet` -- the struct/array
+    # Builds this catalog's `search_text_parquet` from `raw_parquet`: the struct/array
     # flattening step, schema-specific per catalog (OFF's implementation is
     # `off_text.flatten`; a differently-shaped catalog supplies its own). Signature:
     # flatten_sql(raw_parquet_path, out_parquet_path) -> None.
@@ -60,7 +60,7 @@ class CatalogSource:
 
 
 # The one real instantiation this project actually uses today. Imports config/off_text
-# here (not the other way around) specifically to avoid a circular import -- config.py
+# here, not the other way around, specifically to avoid a circular import: config.py
 # stays the source of truth for filesystem paths, off_text.py stays the source of truth
 # for OFF's specific flattening SQL, and this module just wires the two together into
 # one `CatalogSource` value everything else imports.
@@ -83,6 +83,6 @@ OFF_SOURCE = CatalogSource(
 )
 
 # Every consumer that used to hardcode an OFF-specific path/column/constant should read
-# it from here instead -- swap this to a different CatalogSource to point the whole
+# it from here instead. Swap this to a different CatalogSource to point the whole
 # pipeline at a different food-product database, with no other code changes required.
 ACTIVE_CATALOG_SOURCE = OFF_SOURCE

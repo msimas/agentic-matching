@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Run the bounded outer loop for a block: blocking -> attributes -> linking, then
-(if linking's result looks like a blocking problem, not an attribute problem) feed that
-finding back into another round of blocking and repeat. See outer_loop.py's module
-docstring for when/why this re-blocks.
+"""Run the bounded outer loop for a block: blocking, then attributes, then linking.
 
-Use --steps to run only a subset of stages against a block already partway through the
-pipeline -- e.g. --steps attributes,linking to redo attribute selection (and relink)
-without touching the existing blocking rule, or --steps linking to just relink against
-whatever attributes are already persisted."""
+If linking's result looks like a blocking problem, not an attribute problem, the
+loop feeds that finding back into another round of blocking, then repeats. See
+outer_loop.py's module docstring for when and why this re-blocks.
+
+Use --steps to run only a subset of stages, for a block already partway through
+the pipeline. For example, --steps attributes,linking redoes attribute selection
+and relinks, without touching the existing blocking rule. --steps linking just
+relinks against whatever attributes are already saved."""
 
 from __future__ import annotations
 
@@ -26,10 +27,10 @@ def main(
     steps: str = typer.Option(
         ",".join(ALL_STEPS),
         "--steps",
-        help=f"Comma-separated subset of {ALL_STEPS} to run (pipeline order regardless "
-        "of how you list them). A skipped stage isn't touched -- it isn't rerun with "
-        "cached results, its prior output (e.g. attributes/generated/<block>/latest.json) "
-        "is used as-is by whichever later stages you did include.",
+        help=f"Comma-separated subset of {ALL_STEPS} to run, always in pipeline order "
+        "regardless of how you list them. A skipped stage is not touched or rerun. "
+        "Its prior output (e.g. attributes/generated/<block>/latest.json) is used "
+        "as-is by any later stage you did include.",
     ),
 ) -> None:
     configure_logging()
@@ -39,9 +40,8 @@ def main(
     invalid = set(parsed_steps) - set(ALL_STEPS)
     if invalid:
         raise typer.BadParameter(f"--steps must be a subset of {ALL_STEPS}, got unknown step(s) {sorted(invalid)}")
-    # Built here (not left for run_outer_loop to create internally) so this script can
-    # echo the real usage total below -- an internally-created client would go out of
-    # scope with no way to read its usage_totals back out.
+    # Create the client here, not inside run_outer_loop, so we can read its
+    # usage_totals after the run and echo them below.
     client = get_llm_client()
     rounds = run_outer_loop(block, client=client, steps=parsed_steps)
     for r in rounds:

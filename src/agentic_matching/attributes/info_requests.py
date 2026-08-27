@@ -1,18 +1,21 @@
-"""Fulfills a "need_more_info" response's `requested` list (see llm/prompts.py's
-_NEED_MORE_INFO_NOTE) using nothing but plain in-memory counting/filtering over text
-already loaded for the round -- no new query capability, no LLM call, no database
-round-trip. Deliberately narrow: exactly the two request "kind"s the prompt itself
-documents (term_frequency, sample_records), both backed by data every caller of this
-module already has in hand (fndds_texts/catalog_texts), consistent with this being a
-lightweight, bounded mechanism rather than open-ended tool use -- see
-attributes/revision.py's module docstring for the fuller rationale.
+"""Fulfills a "need_more_info" response's `requested` list (see
+llm/prompts.py's _NEED_MORE_INFO_NOTE), using nothing but plain in-memory
+counting and filtering over text already loaded for the round. No new query
+capability, no LLM call, no database round-trip.
+
+Deliberately narrow: it handles exactly the two request "kind"s the prompt
+documents (term_frequency, sample_records), both backed by data every
+caller of this module already has in hand (fndds_texts/catalog_texts). This
+keeps the mechanism lightweight and bounded, rather than open-ended tool
+use. See attributes/revision.py's module docstring for the fuller
+rationale.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-MAX_REQUESTS = 3  # matches the cap stated in the prompt itself
+MAX_REQUESTS = 3  # Matches the cap stated in the prompt itself.
 MAX_SAMPLE_RECORDS = 5
 
 
@@ -39,10 +42,10 @@ def _sample_records(term: str, side: str, fndds_texts: list[Any], catalog_texts:
 
 
 def fulfill_requests(requested: list[dict[str, Any]], fndds_texts: list[Any], catalog_texts: list[Any]) -> list[dict[str, Any]]:
-    """Returns one answer dict per request in `requested` (capped at MAX_REQUESTS,
-    matching the prompt's own stated limit -- a request beyond that is silently
-    dropped, not an error, since it's the model exceeding a documented bound, not a
-    caller mistake)."""
+    """Return one answer dict per request in `requested`, capped at
+    MAX_REQUESTS to match the prompt's own stated limit. A request beyond
+    that is silently dropped, not an error, since it is the model exceeding
+    a documented bound, not a caller mistake."""
     answers = []
     for req in (requested or [])[:MAX_REQUESTS]:
         kind = req.get("kind")

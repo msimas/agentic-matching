@@ -29,7 +29,7 @@ def test_round_floats_leaves_booleans_untouched_not_coerced_by_round():
     obj = {"flag": True, "other": False}
     result = _round_floats(obj)
     assert result == {"flag": True, "other": False}
-    assert result["flag"] is True  # not e.g. 1 or 1.0
+    assert result["flag"] is True  # not coerced to 1 or 1.0
 
 
 def test_round_floats_custom_ndigits():
@@ -78,8 +78,8 @@ def test_keep_drop_prompt_excludes_attribute_keywords():
     _, user = build_keep_drop_prompt("beans", [BOOLEAN_ATTR, CATEGORICAL_ATTR], None, None, None)
     payload = json.loads(user)
     assert payload["existing_attributes"] == _summarize_attributes([BOOLEAN_ATTR, CATEGORICAL_ATTR])
-    assert "bacon" not in user  # a keyword that only appears inside the trimmed field
-    assert "fndds_keywords" not in user  # category names ("kidney"/"pinto") are kept, keyword lists are not
+    assert "bacon" not in user  # this keyword only appears inside the trimmed field
+    assert "fndds_keywords" not in user  # category names ("kidney"/"pinto") stay, keyword lists do not
 
 
 def test_gap_identification_prompt_excludes_attribute_keywords():
@@ -88,4 +88,4 @@ def test_gap_identification_prompt_excludes_attribute_keywords():
     payload = json.loads(user)
     assert payload["existing_attributes"] == _summarize_attributes([BOOLEAN_ATTR, CATEGORICAL_ATTR])
     assert "bacon" not in user
-    assert "fndds_keywords" not in user  # category names ("kidney"/"pinto") are kept, keyword lists are not
+    assert "fndds_keywords" not in user  # category names ("kidney"/"pinto") stay, keyword lists do not

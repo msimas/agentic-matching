@@ -1,15 +1,17 @@
-"""Bounded (N=3 by default) agentic loop for blocking-rule construction: the LLM
-proposes a rule, it's scored against the calibration proxy (pair completeness,
-reduction ratio) and block-size diagnostics, and the LLM revises it — stopping early if
-metrics stabilize. Each round's rule + metrics is written to data/artifacts/ for SME
-review; the final round also materializes the FNDDS/OFF block subsets used downstream.
+"""Bounded agentic loop (N=3 rounds by default) that builds a blocking rule.
 
-`run_blocking_agent`'s optional `linking_feedback` parameter is how outer_loop.py closes
-the loop from a *later* stage back to this one: a finding from a previous full run
-through attribute-generation and linking (see outer_loop.diagnose_blocking_problem) that
-specifically implicated the blocking rule, not just the attributes, echoed to the LLM on
-every round the same way `notes` is. A plain call (no outer loop involved) leaves it
-None, unchanged from before.
+The LLM proposes a rule. The rule is scored against the calibration proxy
+(pair completeness, reduction ratio) and block-size diagnostics. The LLM then
+revises the rule. The loop stops early if the metrics stabilize. Each round's
+rule and metrics are written to data/artifacts/ for SME review. The final
+round also materializes the FNDDS/catalog block subsets used downstream.
+
+`run_blocking_agent`'s optional `linking_feedback` parameter lets
+outer_loop.py feed a finding from a later stage back into this one. The
+finding comes from a full run through attribute generation and linking (see
+outer_loop.diagnose_blocking_problem) and specifically implicates the
+blocking rule, not just the attributes. It is echoed to the LLM every round,
+the same way `notes` is. A plain call with no outer loop leaves it None.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import duckdb
 
 from agentic_matching import profiling
 from agentic_matching.blocking.metrics import evaluate_rule
+from agentic_matching.blocking.revision import revise_rule
 from agentic_matching.blocking.rules import fndds_predicate_sql, catalog_predicate_sql
 from agentic_matching.blocking.seed_rules import get_seed_notes, get_seed_rule
 from agentic_matching.config import (
@@ -51,15 +54,16 @@ class BlockingRound:
 
 
 def _sample_texts(con: duckdb.DuckDBPyConnection, block_name: str, n: int = 40) -> tuple[list[str], list[str]]:
-    """Seed samples for round 0: records that already plausibly mention the block's
-    canonical term, so the LLM has real in-block examples to mine keywords from."""
+    """Build seed samples for round 0.
+
+    Return records that already plausibly mention the block's canonical
+    term, so the LLM has real in-block examples to mine keywords from."""
     from agentic_matching.blocking.metrics import term_predicate_sql
 
-    # ORDER BY makes the sample (and therefore whatever keywords get mined from it,
-    # whether by the real LLM or mock.py's frequency heuristic) reproducible across
-    # runs -- LIMIT alone leaves row order, and hence the sample, up to DuckDB's query
-    # plan, which was observed to change which keywords got proposed (and swing block
-    # size by 2-3x) between two runs of otherwise-identical code.
+    # ORDER BY makes the sample, and any keywords mined from it, reproducible
+    # across runs. LIMIT alone leaves row order up to DuckDB's query plan.
+    # That plan was observed to change which keywords got proposed and swing
+    # block size by 2-3x between two runs of otherwise identical code.
     fndds_pred = term_predicate_sql("lower(description)", block_name)
     fndds_rows = con.execute(
         f"SELECT description FROM v_fndds WHERE {fndds_pred} ORDER BY fdc_id LIMIT {n}"
@@ -78,35 +82,39 @@ def _sample_texts(con: duckdb.DuckDBPyConnection, block_name: str, n: int = 40) 
 def _category_options(
     con: duckdb.DuckDBPyConnection, block_name: str, k: int = 25, min_specificity: float = 0.2
 ) -> dict[str, list[dict[str, Any]]]:
-    """Real category values seen among records already plausibly in this block (same
-    seed-term-filtered population `_sample_texts` draws from), with their counts --
-    lets the LLM (or mock.py) propose a *structured* category-membership predicate
-    (see rules.py) instead of relying solely on free-text keywords, which is far more
-    precise when a clean matching category exists (e.g. FNDDS's WWEIA "Yogurt, regular"
-    / "Yogurt, Greek" categories, OFF's "en:yogurts" tag).
+    """List real category values seen among records already plausibly in this
+    block, with their counts. Uses the same seed-term-filtered population as
+    `_sample_texts`.
 
-    `k` was 15; bumped to 25 after keywords/categories became AND'd rather than OR'd
-    (see rules.py's module docstring) -- a low-volume-but-specific category can matter
-    more now (missing it drops every record tagged with only that category, not just
-    narrows an alternative match path), and a real case was cut off purely by the old
-    limit: verified against 'beans', `en:cannellini-beans` (specificity 0.7, well
-    above min_specificity) ranked 16th by within-block count and was invisible to the
-    LLM under k=15.
+    This lets the LLM (or mock.py) propose a structured category-membership
+    predicate (see rules.py) instead of relying only on free-text keywords.
+    A structured predicate is far more precise when a clean matching category
+    exists, e.g. FNDDS's WWEIA "Yogurt, regular" / "Yogurt, Greek" categories,
+    or the catalog's "en:yogurts" tag.
 
-    Filters out categories below `min_specificity` -- the fraction of the category's
-    *entire catalog-wide* membership that also plausibly belongs to this block (matches
-    the seed term). A broad umbrella category (e.g. OFF's "en:dairies", which also
-    covers cheese/milk/butter/cream) can have a large count *within* the term-filtered
-    sample without being remotely block-specific, simply because it has enormous
-    catalog-wide membership -- absolute/within-sample count alone can't tell a
-    genuinely block-specific category (most of whose members are relevant) apart from a
-    broad one (a small fraction of whose members happen to be relevant). Verified real
-    case (LLM_DEVICE=ollama, yogurt block): "en:dairies" (175,806 catalog-wide members,
-    specificity 0.097) inflated the OFF block to 194,722 records, 80% false positives,
-    right alongside "en:yogurts" (36,121 members, specificity 0.449) and
-    "en:greek-style-yogurts" (4,107 members, specificity 0.655) -- both of which stay
-    well clear of the 0.2 cutoff, so this doesn't just reduce to "reject big
-    categories."""
+    `k` was 15, then raised to 25 after keywords and categories became AND'd
+    instead of OR'd (see rules.py's module docstring). A low-volume but
+    specific category can matter more now: missing it drops every record
+    tagged with only that category, not just one match path among several.
+    A real case was cut off by the old limit: for 'beans',
+    `en:cannellini-beans` (specificity 0.7, above min_specificity) ranked
+    16th by within-block count and was invisible to the LLM at k=15.
+
+    Filters out categories below `min_specificity`: the fraction of the
+    category's entire catalog-wide membership that also plausibly belongs to
+    this block (matches the seed term). A broad umbrella category, e.g.
+    the catalog's "en:dairies" (which also covers cheese, milk, butter, cream), can
+    have a large count within the term-filtered sample without being
+    block-specific, simply because its catalog-wide membership is huge. Raw
+    count alone cannot tell a genuinely block-specific category apart from a
+    broad one that happens to have some relevant members. Verified case
+    (LLM_DEVICE=ollama, yogurt block): "en:dairies" (175,806 catalog-wide
+    members, specificity 0.097) inflated the catalog block to 194,722 records,
+    80% false positives. This happened alongside "en:yogurts" (36,121
+    members, specificity 0.449) and "en:greek-style-yogurts" (4,107 members,
+    specificity 0.655), both well clear of the 0.2 cutoff — so this filter is
+    not just "reject big categories."
+    """
     from agentic_matching.blocking.metrics import term_predicate_sql
 
     fndds_term_pred = term_predicate_sql("lower(description)", block_name)
@@ -173,45 +181,47 @@ def _stabilized(prev: dict[str, Any] | None, cur: dict[str, Any]) -> bool:
     )
 
 
-# Floors for select_best_blocking_round, below. Grounded in this project's own real
-# blocking metrics (see blocking_<block>_round0.json artifacts): reduction_ratio
-# clusters at 0.99996-0.9999999 across every real block observed (FNDDS ~5.4K x OFF
-# ~4.66M means even "0.99" still allows up to ~253M candidate pairs -- deliberately
-# generous headroom above real values, and below this project's own test suite's
-# accepted-as-fine synthetic value of 0.998 (see test_blocking_round_selection.py) --
-# only meant to catch a genuine order-of-magnitude blowup, not fine-grained
-# differences between otherwise-healthy rounds. pair_completeness ranged 0.0-0.85
-# across real/test blocks -- 0.05 catches "recovered essentially none of the
-# calibration pairs" without penalizing a modest-but-real score on a small/sparse
-# block.
+# Floors for select_best_blocking_round, below. Grounded in this project's real
+# blocking metrics (see blocking_<block>_round0.json artifacts).
+#
+# reduction_ratio clusters at 0.99996-0.9999999 across every real block observed.
+# FNDDS (~5.4K) x catalog (~4.66M) means even 0.99 still allows up to ~253M candidate
+# pairs -- generous headroom above real values, and below the test suite's
+# accepted synthetic value of 0.998 (see test_blocking_round_selection.py). This
+# floor only catches an order-of-magnitude blowup, not fine differences between
+# otherwise healthy rounds.
+#
+# pair_completeness ranged 0.0-0.85 across real/test blocks. 0.05 catches "recovered
+# essentially none of the calibration pairs" without penalizing a modest but real
+# score on a small or sparse block.
 MIN_REDUCTION_RATIO = 0.99
 MIN_PAIR_COMPLETENESS = 0.05
 
 
 def select_best_blocking_round(rounds: list[BlockingRound]) -> BlockingRound:
-    """Pick the best-scoring round across the WHOLE history -- not just a comparison
-    between the last two rounds (that's `_stabilized`/`_select_final_rule`'s narrower,
-    different job: catching a small metric move that hides a real regression). Mirrors
-    linking.agent_loop.select_best_round's structure and rationale: a later round can
-    be a genuine regression on the actual metrics without ever being "negligibly
-    different" from the round right before it -- a big, non-negligible change can
-    still be a bad one -- and nothing previously protected against that; the loop
-    would just ship whatever `rounds[-1]` happened to be.
+    """Pick the best-scoring round across the whole history, not just the last two
+    rounds. Comparing only the last two is `_stabilized`/`_select_final_rule`'s
+    narrower job: catching a small metric move that hides a real regression.
 
-    Scored as (usable pair_completeness, usable reduction_ratio, balanced score) in
-    that priority order:
-      - A rule that recovers next to none of the calibration pairs is unusable
-        regardless of how clean reduction_ratio looks (mirrors linking's "zero
-        confident real-world matches" disqualifier in its own select_best_round) --
-        floored at MIN_PAIR_COMPLETENESS.
-      - A rule so broad it barely reduces the candidate pool overwhelms downstream
-        splink training regardless of recall -- floored at MIN_REDUCTION_RATIO.
+    This mirrors linking.agent_loop.select_best_round's structure: a later round
+    can be a genuine regression on the actual metrics without being "negligibly
+    different" from the round before it. Without this check, the loop would just
+    ship whatever `rounds[-1]` happened to be.
+
+    Rounds are scored as (usable pair_completeness, usable reduction_ratio,
+    balanced score), in that priority order:
+      - A rule that recovers almost none of the calibration pairs is unusable,
+        regardless of how clean reduction_ratio looks. This mirrors linking's
+        "zero confident real-world matches" disqualifier. Floored at
+        MIN_PAIR_COMPLETENESS.
+      - A rule so broad it barely reduces the candidate pool overwhelms
+        downstream splink training regardless of recall. Floored at
+        MIN_REDUCTION_RATIO.
       - Among rounds clearing both floors, maximize the harmonic mean of the two.
-        pair_completeness and reduction_ratio pull in different directions (recall vs.
-        selectivity), the same way linking's own precision/recall do, so neither
-        should be optimized alone -- f1-style balance, not a simple average, punishes
-        a round that's great on one and poor on the other rather than letting one
-        strong number hide a weak one.
+        pair_completeness and reduction_ratio pull in different directions
+        (recall vs. selectivity), like linking's own precision/recall. An
+        f1-style balance, not a simple average, penalizes a round that is great
+        on one metric and poor on the other.
     """
 
     def _score(r: BlockingRound) -> tuple[bool, bool, float]:
@@ -226,42 +236,41 @@ def select_best_blocking_round(rounds: list[BlockingRound]) -> BlockingRound:
 def _select_final_rule(rounds: list[BlockingRound], seed_round: BlockingRound | None = None) -> dict[str, Any]:
     """Pick which round's rule to materialize as the block's final definition.
 
-    If the loop stopped because the *last* round's metrics were negligibly different
-    from the round before it (per `_stabilized`) -- rather than because it ran out of
-    rounds -- that last round isn't trusted on its own merits: a revision that only
-    moves the calibration-proxy metrics by a hair isn't worth whatever precision risk
-    it introduces, and the proxy metric (recall against the Branded<->OFF calibration
-    pairs) has no way to see that risk at all. Verified case (real LLM,
-    LLM_DEVICE=ollama, yogurt block): a revision added "plain" as an FNDDS keyword,
-    moving pair_completeness by only +0.007 (well under the default 0.01 stabilization
-    delta, so the loop stopped) while pulling in 69 new false positives (muffins,
-    waffles, chicken wings, oatmeal, potato chips -- none of which are yogurt), because
-    "plain" is also a common qualifier for countless unrelated foods. The last round is
-    excluded from consideration entirely in this case -- not blindly replaced with
-    "the round right before it": an earlier round further back could still be the
-    genuinely best one on the merits, and select_best_blocking_round (not a fixed
-    index) is what finds it. This "stabilized" check only ever compares two REAL
-    rounds (needs len(rounds) >= 2) -- it does NOT also fire for "round 0 barely
-    changed from the seed" with only one real round; `seed_round` (below) protects
-    that case a different way, by competing directly as a candidate rather than by
-    disqualifying round 0 for being too similar to it.
+    If the loop stopped because the last round's metrics were negligibly
+    different from the round before it (per `_stabilized`), rather than
+    because it ran out of rounds, that last round is not trusted on its own
+    merits. A revision that moves the calibration-proxy metrics by only a
+    hair may still carry a precision risk the proxy metric cannot see.
+    Verified case (real LLM, LLM_DEVICE=ollama, yogurt block): a revision
+    added "plain" as an FNDDS keyword, moving pair_completeness by only
+    +0.007 (under the default 0.01 stabilization delta, so the loop
+    stopped), while pulling in 69 new false positives (muffins, waffles,
+    chicken wings, oatmeal, potato chips), because "plain" is also a common
+    qualifier for many unrelated foods. In this case the last round is
+    excluded from consideration entirely, not replaced with the round right
+    before it: an earlier round could still be the best one on the merits,
+    and select_best_blocking_round finds it. This "stabilized" check only
+    ever compares two real rounds (needs len(rounds) >= 2). It does not fire
+    for "round 0 barely changed from the seed" with only one real round;
+    `seed_round` (below) protects that case differently, by competing
+    directly as a candidate.
 
-    `seed_round` -- the hand-curated seed rule (see seed_rules.py), scored the same way
-    as any other round and included as a baseline candidate, NOT just a starting point
-    to show the LLM. Verified real gap this closes (breaded_vegetables,
-    LLM_DEVICE=databricks): the seed scored n_fndds_block=16/n_catalog_block=89/
-    pair_completeness=0.030, and the LLM's very first proposal (round 0) came back
-    WORSE on every axis (10/53/0.006, having also dropped every exclude_keyword) --
-    round 0 was never compared against the seed it was supposedly refining before this,
-    only against OTHER LLM rounds, so a regression right out of the gate had nothing to
-    catch it.
+    `seed_round` is the hand-curated seed rule (see seed_rules.py), scored
+    the same way as any other round and included as a baseline candidate,
+    not just a starting point shown to the LLM. Verified gap this closes
+    (breaded_vegetables, LLM_DEVICE=databricks): the seed scored
+    n_fndds_block=16/n_catalog_block=89/pair_completeness=0.030, and the
+    LLM's first proposal (round 0) came back worse on every axis
+    (10/53/0.006, having also dropped every exclude_keyword). Round 0 used
+    to be compared only against other LLM rounds, never against the seed it
+    was refining, so this regression had nothing to catch it.
 
-    Otherwise (the loop ran through every round without ever stabilizing, or stopped
-    for some other reason), every round -- and the seed -- is a fair candidate and
-    select_best_blocking_round picks among all of them -- this is what actually
-    protects against a later round (or round 0 itself) being a real, non-negligible
-    regression, which nothing used to check at all (the old version of this function
-    just took `rounds[-1]` unconditionally in this case).
+    Otherwise, when the loop ran through every round without stabilizing, or
+    stopped for another reason, every round and the seed are fair
+    candidates, and select_best_blocking_round picks among all of them. This
+    protects against a later round, or round 0 itself, being a real
+    regression. The old version of this function took `rounds[-1]`
+    unconditionally in this case, with no such check.
     """
     candidates = ([seed_round] if seed_round else []) + rounds
     if len(rounds) >= 2 and _stabilized(rounds[-2].metrics, rounds[-1].metrics):
@@ -270,15 +279,16 @@ def _select_final_rule(rounds: list[BlockingRound], seed_round: BlockingRound | 
 
 
 def materialize_block(con: duckdb.DuckDBPyConnection, block_name: str, rule: dict[str, Any]) -> dict[str, int]:
-    """Write the FNDDS and OFF record subsets passing the final rule to data/blocks/."""
+    """Write the FNDDS and catalog record subsets passing the final rule to data/blocks/."""
     BLOCKS_DIR.mkdir(parents=True, exist_ok=True)
-    # Matched against the raw `description` column (qualified -- both joined tables
-    # have one), not the fndds_search_text blob that also folds in WWEIA category /
-    # additional_description text: that field is full of boilerplate variant-annotations
-    # ("all flavors", "multigrain, whole grain, whole wheat") shared across many
-    # unrelated food categories, which made keywords mined from real descriptions (e.g.
-    # "fruit", "whole") match wildly unrelated records (chicken, pasta, cookies, ...)
-    # when tested against the concatenated blob. See rules.py's module docstring.
+    # Matched against the raw `description` column (qualified, since both joined
+    # tables have one), not the fndds_search_text blob that also folds in WWEIA
+    # category / additional_description text. That field is full of boilerplate
+    # variant annotations ("all flavors", "multigrain, whole grain, whole wheat")
+    # shared across many unrelated food categories. Keywords mined from real
+    # descriptions (e.g. "fruit", "whole") matched unrelated records (chicken,
+    # pasta, cookies) when tested against the concatenated blob. See rules.py's
+    # module docstring.
     fndds_pred = fndds_predicate_sql(rule, text_col="f.description", category_col="f.wweia_food_category_description")
     catalog_pred = catalog_predicate_sql(rule, text_col="search_text")
 
@@ -299,7 +309,7 @@ def materialize_block(con: duckdb.DuckDBPyConnection, block_name: str, rule: dic
 
     n_fndds = con.execute(f"SELECT count(*) FROM read_parquet('{fndds_out}')").fetchone()[0]
     n_catalog = con.execute(f"SELECT count(*) FROM read_parquet('{catalog_out}')").fetchone()[0]
-    log.info("Materialized block '%s': %d FNDDS records, %d OFF records", block_name, n_fndds, n_catalog)
+    log.info("Materialized block '%s': %d FNDDS records, %d catalog records", block_name, n_fndds, n_catalog)
     return {"n_fndds": n_fndds, "n_catalog": n_catalog}
 
 
@@ -309,14 +319,17 @@ def run_blocking_agent(
     linking_feedback: str | None = None,
     run_dir: Path | None = None,
 ) -> list[BlockingRound]:
-    """`run_dir` -- where this run's artifacts (blocking_round<N>.json) are written;
-    data/artifacts/<block_name>/<run_id>/. Defaults to a fresh one (own new_run_id())
-    for a standalone call (e.g. scripts/05_run_blocking_agent.py); outer_loop.py passes
-    the SAME run_dir it's using for attributes/linking too, so one outer-loop
-    invocation's artifacts all land in one run folder together."""
+    """Run the blocking agent loop for one block.
+
+    `run_dir` is where this run's artifacts (blocking_round<N>.json) are
+    written: data/artifacts/<block_name>/<run_id>/. It defaults to a fresh
+    directory (own new_run_id()) for a standalone call, e.g.
+    scripts/05_run_blocking_agent.py. outer_loop.py passes the same run_dir
+    it uses for attributes/linking, so one outer-loop invocation's artifacts
+    all land in one run folder."""
     run_dir = run_dir or run_artifacts_dir(block_name, new_run_id())
     client = client or get_llm_client()
-    profiling.build(force=False)  # no-op if already built (see scripts/03_build_fdc_db.py)
+    profiling.build(force=False)  # No-op if already built; see scripts/03_build_fdc_db.py.
     con = duckdb.connect(str(FDC_DUCKDB_PATH))
     catalog_path = str(OFF_SEARCH_TEXT_PARQUET).replace("'", "''")
     con.execute(f"CREATE OR REPLACE VIEW catalog_search AS SELECT * FROM read_parquet('{catalog_path}')")
@@ -334,11 +347,12 @@ def run_blocking_agent(
     fndds_samples, catalog_samples = _sample_texts(con, block_name)
     category_options = _category_options(con, block_name)
     corpus_stats = {
-        # FNDDS is only ~5.4K rows total -- informational top-k, not a hard genericness
-        # bar (see profiling.generic_term_min_doc_count's docstring for why).
+        # FNDDS has only ~5.4K rows total, so this is an informational top-k, not a
+        # hard genericness bar. See profiling.generic_term_min_doc_count's docstring.
         "fndds": {"n_records": profiling.n_records("fndds"), "catalog_wide_common_terms": profiling.high_frequency_terms("fndds")},
-        # OFF is ~4.66M rows -- an absolute doc-count floor, not a fixed top-k, so a
-        # term like "green"/"black" (broad, but not quite top-40 by rank) isn't missed.
+        # The catalog side has ~4.66M rows, so this uses an absolute doc-count floor, not a fixed
+        # top-k, so a broad term like "green"/"black" isn't missed just for ranking
+        # outside the top 40.
         "catalog": {
             "n_records": profiling.n_records("catalog"),
             "catalog_wide_common_terms": profiling.high_frequency_terms(
@@ -348,14 +362,15 @@ def run_blocking_agent(
     }
 
     rounds: list[BlockingRound] = []
-    # None for most blocks (fully LLM-proposed, as originally designed); a hand-curated
-    # starting point for a block with an entry in seed_rules.json (e.g. exclude_keywords
-    # already known to be needed) -- see seed_rules.py's docstring. Only "fndds"/"catalog"
-    # seed round 0 -- "notes" (below) is echoed every round instead, since it's
-    # persistent domain guidance, not rule state the LLM revises round over round. Only
-    # the recognized rule keys are kept -- seed_rules.json may also carry a documentation
-    # -only "exclude_keywords_rationale" per side that shouldn't be echoed into the
-    # prompt as if it were part of the rule schema.
+    # `seed_rule` is None for most blocks (fully LLM-proposed, as originally
+    # designed), or a hand-curated starting point for a block with an entry in
+    # seed_rules.json (e.g. exclude_keywords already known to be needed). See
+    # seed_rules.py's docstring. "fndds"/"catalog" only seed round 0. "notes"
+    # (below) is echoed every round instead, since it is persistent domain
+    # guidance, not rule state the LLM revises round over round. Only the
+    # recognized rule keys are kept: seed_rules.json may also carry a
+    # documentation-only "exclude_keywords_rationale" per side that should not
+    # be echoed into the prompt as if it were part of the rule schema.
     seed_rule = get_seed_rule(block_name)
     prev_rule: dict[str, Any] | None = (
         {
@@ -368,49 +383,70 @@ def run_blocking_agent(
     notes = get_seed_notes(block_name)
     prev_metrics: dict[str, Any] | None = None
 
-    # The seed itself, scored as a baseline candidate for final selection below (round
-    # -1, never persisted as an artifact -- it's not a round the loop ran, just a
-    # reference point) -- NOT included in the returned `rounds` list, only in the
-    # separate candidate pool `_select_final_rule` chooses from. Verified real gap this
-    # closes (breaded_vegetables, LLM_DEVICE=databricks): a hand-curated seed scored
-    # n_fndds_block=16/n_catalog_block=89/pair_completeness=0.030, and the LLM's very first
-    # proposal (round 0) came back WORSE on every axis (10/53/0.006, having also
-    # dropped every exclude_keyword) -- nothing previously compared round 0 against the
-    # seed it was supposedly refining, only against OTHER LLM rounds, so that
-    # regression would have shipped as the final rule with no safety net at all.
+    # The seed itself, scored as a baseline candidate for final selection below.
+    # Given round=-1 and never persisted as an artifact, since it is not a round
+    # the loop ran, just a reference point. Not included in the returned `rounds`
+    # list, only in the separate candidate pool `_select_final_rule` chooses
+    # from. Verified gap this closes (breaded_vegetables, LLM_DEVICE=databricks):
+    # a hand-curated seed scored n_fndds_block=16/n_catalog_block=89/
+    # pair_completeness=0.030, and the LLM's first proposal (round 0) came back
+    # worse on every axis (10/53/0.006, having also dropped every
+    # exclude_keyword). Round 0 used to be compared only against other LLM
+    # rounds, never against the seed it was refining, so that regression would
+    # have shipped as the final rule unchecked.
     seed_round = BlockingRound(round=-1, rule=prev_rule, metrics=evaluate_rule(block_name, seed_rule), rationale="unmodified seed rule (baseline)") if seed_rule else None
 
     for round_idx in range(agent_loop_settings.max_rounds):
-        sys_p, user_p = build_blocking_prompt(
-            block_name,
-            fndds_samples,
-            catalog_samples,
-            previous_rule=prev_rule,
-            metrics=prev_metrics,
-            corpus_stats=corpus_stats,
-            category_options=category_options,
-            notes=notes,
-            linking_feedback=linking_feedback,
-        )
         temperature = round_temperature(round_idx, has_prior_state=prev_rule is not None)
         log.info(
             "Generating blocking attributes for '%s' round %d: asking the LLM to %s the blocking rule (temperature=%.2f)",
             block_name,
             round_idx,
-            "propose" if round_idx == 0 else "revise",
+            "propose" if prev_rule is None else "revise",
             temperature,
         )
         try:
-            response = client.complete_json(sys_p, user_p, temperature=temperature)
-            rule = {"fndds": response["fndds"], "catalog": response["catalog"]}
+            if prev_rule is None:
+                # Nothing to keep/drop/add-to yet. This is the single "propose from
+                # scratch" call, unchanged from before the decomposed-revision work.
+                sys_p, user_p = build_blocking_prompt(
+                    block_name,
+                    fndds_samples,
+                    catalog_samples,
+                    previous_rule=None,
+                    metrics=None,
+                    corpus_stats=corpus_stats,
+                    category_options=category_options,
+                    notes=notes,
+                    linking_feedback=linking_feedback,
+                )
+                response = client.complete_json(sys_p, user_p, temperature=temperature)
+                rule = {"fndds": response["fndds"], "catalog": response["catalog"]}
+                rationale = response.get("rationale", "")
+            else:
+                # Decomposed revision (see blocking/revision.py): keep/drop every
+                # existing item, then propose new items to add, then Python merges.
+                rule, rationale = revise_rule(
+                    client,
+                    block_name,
+                    prev_rule,
+                    fndds_samples,
+                    catalog_samples,
+                    prev_metrics,
+                    corpus_stats,
+                    category_options,
+                    notes,
+                    linking_feedback,
+                    temperature,
+                )
         except Exception:
-            # A real LLM backend can fail a round outright (e.g. a reasoning model
-            # exhausting its token budget mid-thought and never emitting valid JSON --
-            # observed against Ollama/qwen3 on this project's own blocking prompt).
-            # Rounds already completed (and already materialized as artifacts on disk)
-            # are still useful; don't let one bad round throw all of that away. Only a
-            # genuine problem if round 0 itself fails, since there's nothing to fall
-            # back to yet -- that still propagates.
+            # A real LLM backend can fail a round outright, e.g. a reasoning model
+            # exhausting its token budget mid-thought and never emitting valid JSON
+            # (observed against Ollama/qwen3 on this project's blocking prompt).
+            # Rounds already completed and materialized as artifacts are still
+            # useful, so one bad round should not discard them. It is only a real
+            # problem if round 0 itself fails, since there is nothing to fall back
+            # to yet, so that case still propagates.
             if not rounds:
                 raise
             log.exception(
@@ -420,15 +456,14 @@ def run_blocking_agent(
                 block_name,
             )
             break
-        rationale = response.get("rationale", "")
 
         metrics = evaluate_rule(block_name, rule)
         rounds.append(BlockingRound(round=round_idx, rule=rule, metrics=metrics, rationale=rationale))
-        # Concise, always-INFO summary of what this round actually selected -- distinct
-        # from the full prompt/response dump at DEBUG (see llm/client.py) and from
-        # _write_artifact's full-fidelity JSON below: this is the one line to scan when
-        # skimming a run's log to see how the rule evolved round over round without
-        # opening every artifact file.
+        # A concise, always-INFO summary of what this round selected. Distinct from
+        # the full prompt/response dump at DEBUG (see llm/client.py) and from
+        # _write_artifact's full-fidelity JSON below. This is the one line to scan
+        # to see how the rule evolved round over round, without opening every
+        # artifact file.
         log.info(
             "block '%s' round %d selected blocking rule: "
             "fndds keywords=%s categories=%s exclude_keywords=%s | "

@@ -2,9 +2,11 @@ import pandas as pd
 
 from agentic_matching.attributes.agent_loop import _candidate_boolean_terms
 
-# Synthetic block: 10 FNDDS rows, 10 OFF rows. "meat" appears in a meaningful minority
-# on both sides; "beans" (the block's own canonical term) appears in nearly all rows on
-# both sides; "with" is a stopword; "rare" appears in only one row (below the band).
+# Synthetic block: 10 FNDDS rows, 10 catalog rows.
+# "meat" appears in a meaningful minority on both sides.
+# "beans" is the block's own canonical term. It appears in nearly all rows on both sides.
+# "with" is a stopword.
+# "rare" appears in only one row. This is below the accepted frequency band.
 FNDDS_DESCRIPTIONS = [
     "Beans, black, with meat",
     "Beans, black, with meat",
@@ -17,7 +19,7 @@ FNDDS_DESCRIPTIONS = [
     "Beans, navy, plain",
     "Beans, rare, plain",
 ]
-OFF_SEARCH_TEXT = [
+CATALOG_SEARCH_TEXT = [
     "beans with meat sauce",
     "beans with meat sauce",
     "beans canned black",
@@ -34,7 +36,7 @@ OFF_SEARCH_TEXT = [
 def _dfs():
     return (
         pd.DataFrame({"description": FNDDS_DESCRIPTIONS}),
-        pd.DataFrame({"search_text": OFF_SEARCH_TEXT}),
+        pd.DataFrame({"search_text": CATALOG_SEARCH_TEXT}),
     )
 
 
@@ -54,9 +56,8 @@ def test_excludes_canonical_block_term():
 
 
 def test_excludes_near_universal_term():
-    # "plain" appears in 5/10 fndds rows -- within band -- but let's check a term at
-    # the edges: nothing here is >90%, so just confirm canonical exclusion holds even
-    # though "beans" is literally 100% on both sides (would otherwise pass the band).
+    # "beans" is 100% on both sides. It would pass the frequency band.
+    # Confirm the canonical-term exclusion still removes it.
     fndds_df, catalog_df = _dfs()
     terms = _candidate_boolean_terms(fndds_df, catalog_df, "beans", max_frac=0.99)
     names = {t["term"] for t in terms}
@@ -67,16 +68,17 @@ def test_excludes_rare_below_band():
     fndds_df, catalog_df = _dfs()
     terms = _candidate_boolean_terms(fndds_df, catalog_df, "beans", min_frac=0.15)
     names = {t["term"] for t in terms}
-    assert "rare" not in names  # only 1/10 fndds rows, 0/10 off rows
+    assert "rare" not in names  # 1/10 fndds rows, 0/10 catalog rows
 
 
 def test_ranks_mutual_signal_above_one_sided_noise():
-    # "meat" appears on both sides (mutual signal); construct a one-sided-only term
-    # with a higher combined frequency to confirm it doesn't outrank "meat".
+    # "meat" appears on both sides, so it is a mutual signal.
+    # Add a one-sided term with higher combined frequency.
+    # Confirm it does not outrank "meat".
     fndds = FNDDS_DESCRIPTIONS + ["Beans, sandwich, onesided"] * 4
-    off = OFF_SEARCH_TEXT + ["beans plain navy"] * 4  # no "onesided" on the off side
+    catalog = CATALOG_SEARCH_TEXT + ["beans plain navy"] * 4  # "onesided" does not appear on the catalog side
     fndds_df = pd.DataFrame({"description": fndds})
-    catalog_df = pd.DataFrame({"search_text": off})
+    catalog_df = pd.DataFrame({"search_text": catalog})
     terms = _candidate_boolean_terms(fndds_df, catalog_df, "beans")
     order = [t["term"] for t in terms]
     assert order.index("meat") < order.index("onesided")
@@ -90,6 +92,6 @@ def test_result_capped_at_k():
 
 def test_handles_missing_values():
     fndds_df = pd.DataFrame({"description": FNDDS_DESCRIPTIONS + [None, float("nan")]})
-    catalog_df = pd.DataFrame({"search_text": OFF_SEARCH_TEXT + [None, float("nan")]})
+    catalog_df = pd.DataFrame({"search_text": CATALOG_SEARCH_TEXT + [None, float("nan")]})
     terms = _candidate_boolean_terms(fndds_df, catalog_df, "beans")
     assert isinstance(terms, list)

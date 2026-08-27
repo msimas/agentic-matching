@@ -4,9 +4,9 @@ from agentic_matching.linking.evaluate import best_match_per_catalog
 
 
 def _predictions() -> pd.DataFrame:
-    # Two OFF records ("a", "b"); "a" has two competing FNDDS candidates ("1" and "2"),
-    # "b" has only one ("1" again -- the same FNDDS record legitimately attaching to a
-    # second, different commercial product).
+    # Two catalog records, "a" and "b". "a" has two competing FNDDS candidates, "1" and "2".
+    # "b" has only "1". The same FNDDS record can legitimately match a second,
+    # different commercial product.
     return pd.DataFrame(
         [
             {"unique_id_l": "1", "unique_id_r": "a", "match_probability": 0.6},
@@ -25,9 +25,8 @@ def test_keeps_only_highest_probability_candidate_per_catalog_record():
 
 
 def test_does_not_collapse_the_fndds_side():
-    # unique_id_l="1" legitimately appears for both OFF records "a" (well, not in the
-    # final output since "2" wins there) and "b" -- one FNDDS nutrition profile can
-    # attach to many different commercial products.
+    # unique_id_l="1" is a candidate for both "a" and "b", though "2" wins for "a".
+    # One FNDDS nutrition profile can attach to many different commercial products.
     out = best_match_per_catalog(_predictions())
     assert set(out["unique_id_r"]) == {"a", "b"}
     assert len(out) == 2
@@ -35,8 +34,8 @@ def test_does_not_collapse_the_fndds_side():
 
 def test_min_probability_filters_before_dedup():
     out = best_match_per_catalog(_predictions(), min_probability=0.5)
-    # "b"'s only candidate (0.4) is below the floor -- "b" drops out entirely rather
-    # than falling back to a worse match.
+    # "b"'s only candidate (0.4) is below the floor. "b" drops out entirely.
+    # It does not fall back to a worse match.
     assert set(out["unique_id_r"]) == {"a"}
 
 

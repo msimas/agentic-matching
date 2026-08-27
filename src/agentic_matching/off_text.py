@@ -16,9 +16,9 @@ log = logging.getLogger(__name__)
 
 def flatten(raw_path: str, out_path: str) -> None:
     """The struct/array-flattening step itself, as a pure `(raw_path, out_path) ->
-    None` function -- this is what `catalog_source.OFF_SOURCE.flatten_sql` points at.
+    None` function. This is what `catalog_source.OFF_SOURCE.flatten_sql` points at.
     Kept free of any `config`/pathlib dependency so it composes cleanly with a
-    `CatalogSource` built elsewhere; `build()` below is the config-driven convenience
+    `CatalogSource` built elsewhere. `build()` below is the config-driven convenience
     wrapper scripts actually call."""
     con = duckdb.connect()
     con.execute(

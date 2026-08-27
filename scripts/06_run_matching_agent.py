@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Run the bounded matching-attribute agent loop for a block, persisting the final
-attribute set under src/agentic_matching/attributes/generated/<block>/."""
+"""Run the bounded matching-attribute agent loop for a block.
+
+Saves the final attribute set under
+src/agentic_matching/attributes/generated/<block>/."""
 
 from __future__ import annotations
 

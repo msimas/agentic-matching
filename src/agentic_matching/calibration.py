@@ -5,8 +5,8 @@ FNDDS has no UPC field, so it cannot supply gold matches directly. Branded Foods
 (`gtin_upc`) and Open Food Facts (`code`) are both UPC/GTIN-bearing product catalogs, so
 matching on normalized code gives a high-confidence "known match" population. Per the
 project's confirmed design, this calibration set is the objective used to validate
-blocking/matching methodology (pair completeness, reduction ratio, precision/recall);
-that methodology is then applied to the actual target linkage, FNDDS<->OFF, which has no
+blocking/matching methodology (pair completeness, reduction ratio, precision/recall).
+That methodology is then applied to the actual target linkage, FNDDS<->catalog, which has no
 direct ground truth of its own.
 
 UPC/GTIN normalization: barcodes appear at multiple standard lengths (UPC-A 12,
@@ -30,44 +30,45 @@ log = logging.getLogger(__name__)
 
 _NON_DIGIT_RE = re.compile(r"[^0-9]")
 
-# Same logic as normalize_code(), expressed in SQL for use in the big duckdb join
-# (row-wise Python normalization would be far too slow over ~2M x ~4.6M candidate rows).
+# Same logic as normalize_code(), expressed in SQL for use in the big duckdb join.
+# Row-wise Python normalization would be far too slow over ~2M x ~4.6M candidate rows.
 _NORMALIZE_SQL = """
     nullif(ltrim(regexp_replace({col}, '[^0-9]', '', 'g'), '0'), '')
 """
 
-# Word-level Jaccard similarity between the two sides' text -- a cheap, dependency-free
+# Word-level Jaccard similarity between the two sides' text: a cheap, dependency-free
 # sanity check that a UPC/GTIN match is ALSO a plausible text match, not just a shared
-# barcode (which could reflect barcode reuse, a mislabeled listing, or a plain data-entry
-# error on either side -- nothing about the UPC join alone rules that out). DuckDB-native
-# (regexp_extract_all, same tokenization pattern as profiling.py) rather than adding a
-# fuzzy-matching dependency for what's fundamentally bag-of-words overlap at this scale
-# (~1.8M pairs) -- fast enough to run as one vectorized query, not per-row Python.
+# barcode. A shared barcode could still reflect barcode reuse, a mislabeled listing, or
+# a data-entry error on either side; the UPC join alone does not rule that out.
+# DuckDB-native (regexp_extract_all, same tokenization pattern as profiling.py) rather
+# than adding a fuzzy-matching dependency for what's fundamentally bag-of-words overlap
+# at this scale (~1.8M pairs): fast enough to run as one vectorized query, not per-row
+# Python.
 #
-# DELIBERATELY NOT used to auto-filter gold_pairs/gold_train/gold_holdout -- verified
-# against a random sample of the real zero-similarity tail (40,741 of 1,777,551 pairs,
-# 2.3%, at build time on this project's actual data) that a blind low-similarity cutoff
-# would be WRONG far too often to be safe:
+# DELIBERATELY NOT used to auto-filter gold_pairs/gold_train/gold_holdout. A random
+# sample of the real zero-similarity tail (40,741 of 1,777,551 pairs, 2.3%, on this
+# project's actual data) showed a blind low-similarity cutoff would be WRONG far too
+# often to be safe:
 #   - cross-language listings for the same real product ('DARE, BRETON, WHITE BEAN
 #     CRACKERS WITH SALT & PEPPER' <-> 'Craquelin haricots blancs avec sel et poivre',
 #     zero English/French token overlap, same product)
 #   - a real brand name that shares no words with the generic description ('ZESTY RANCH
 #     CRUNCHY BROAD BEANS' <-> 'bada bean bada boom')
 #   - Branded's own description sometimes just names the PACKAGING, not the product
-#     ('Aluminum Cans' <-> 'Seltzer Cranberry Lime') -- a real match, Branded's data is
-#     just uninformative here, not wrong
+#     ('Aluminum Cans' <-> 'Seltzer Cranberry Lime'): a real match, just uninformative
+#     Branded data, not a wrong pair
 #   - tokenization edge cases (concatenated brand names: 'BAHAMA MAMA ENERGY DRINK' <->
 #     'GFUEL BahamaMama' reads as zero overlap only because "BahamaMama" is one token)
 # Genuinely wrong-looking pairs exist in the same tail too (e.g. a long real branded
-# description paired with OFF product_name "yea"), but a score this noisy can't reliably
-# tell the two apart on its own -- surfaced as a visible column + a dedicated low-
-# similarity review export (see export_low_similarity_examples) for a human to judge,
-# the same SME-review pattern this project already uses elsewhere, rather than a silent
-# automated cut that would measurably discard real matches.
+# description paired with catalog product name "yea"), but a score this noisy cannot
+# reliably tell the two apart on its own. It is surfaced instead as a visible column
+# plus a dedicated low-similarity review export (see export_low_similarity_examples)
+# for a human to judge -- the same SME-review pattern this project uses elsewhere,
+# rather than a silent automated cut that would measurably discard real matches.
 def _description_similarity_sql(text_a: str, text_b: str) -> str:
-    """Word-level Jaccard similarity between two text expressions -- a single vectorized
-    expression (no correlated subquery/row-by-row evaluation), so it stays fast at this
-    table's ~1.8M-row scale."""
+    """Word-level Jaccard similarity between two text expressions, as a single
+    vectorized expression (no correlated subquery/row-by-row evaluation), so it stays
+    fast at this table's ~1.8M-row scale."""
     t1 = f"list_distinct(regexp_extract_all(lower(coalesce({text_a}, '')), '[a-z]+'))"
     t2 = f"list_distinct(regexp_extract_all(lower(coalesce({text_b}, '')), '[a-z]+'))"
     return (
@@ -78,7 +79,7 @@ def _description_similarity_sql(text_a: str, text_b: str) -> str:
 
 def normalize_code(raw: str | None) -> str | None:
     """Normalize a UPC/EAN/GTIN string to a comparable digit-only, zero-stripped core.
-    Returns None for missing/empty/all-zero input."""
+    Return None for missing/empty/all-zero input."""
     if raw is None:
         return None
     digits = _NON_DIGIT_RE.sub("", raw)
@@ -104,7 +105,7 @@ def _attach_catalog(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def build_gold_pairs(con: duckdb.DuckDBPyConnection) -> None:
-    """Populate `gold_pairs`: one row per Branded<->OFF match on normalized UPC/GTIN."""
+    """Populate `gold_pairs`: one row per Branded<->catalog match on normalized UPC/GTIN."""
     norm_gtin = _NORMALIZE_SQL.format(col="bf.gtin_upc")
     norm_code = _NORMALIZE_SQL.format(col="off.code")
     con.execute(
@@ -150,7 +151,7 @@ def build_gold_pairs(con: duckdb.DuckDBPyConnection) -> None:
     n = con.execute("SELECT count(*) FROM gold_pairs").fetchone()[0]
     n_distinct_upc = con.execute("SELECT count(DISTINCT norm_upc) FROM gold_pairs").fetchone()[0]
     log.info(
-        "gold_pairs: %d Branded<->OFF row-level matches on normalized UPC/GTIN "
+        "gold_pairs: %d Branded<->catalog row-level matches on normalized UPC/GTIN "
         "(%d distinct GTINs; Branded Foods re-publishes many rows per GTIN)",
         n,
         n_distinct_upc,
@@ -170,7 +171,7 @@ def build_gold_pairs(con: duckdb.DuckDBPyConnection) -> None:
         "gold_pairs description_similarity (word-Jaccard, UPC-matched pairs' text -- "
         "NOT auto-filtered on, see _DESCRIPTION_SIMILARITY_SQL's docstring for why): "
         "mean=%.4f median=%.4f p10=%.4f, %d/%d pairs (%.1f%%) at zero overlap, "
-        "%d with no OFF product_name text at all",
+        "%d with no catalog product name text at all",
         *sim[:4],
         n,
         (sim[3] / n * 100) if n else 0.0,
@@ -217,10 +218,10 @@ def train_holdout_split(con: duckdb.DuckDBPyConnection, holdout_frac: float = 0.
 
     Branded Foods re-publishes the same physical product many times under the same
     GTIN (this dataset has ~2.0M rows but only ~465K distinct GTINs, up to 38x
-    duplication for a single barcode) — splitting by individual (fdc_id, catalog_code) pair
-    would let near-duplicate rows for the same GTIN leak across train and holdout. We
-    split by norm_upc (the GTIN group) instead, so every row for a given barcode lands
-    on the same side.
+    duplication for a single barcode). Splitting by individual (fdc_id, catalog_code)
+    pair would let near-duplicate rows for the same GTIN leak across train and
+    holdout. We split by norm_upc (the GTIN group) instead, so every row for a given
+    barcode lands on the same side.
     """
     con.execute(
         f"""
@@ -243,16 +244,16 @@ def train_holdout_split(con: duckdb.DuckDBPyConnection, holdout_frac: float = 0.
 
 
 def export_low_similarity_examples(con: duckdb.DuckDBPyConnection, n: int = 200) -> None:
-    """Writes the `n` lowest-`description_similarity` real gold pairs to
-    `low_similarity_examples.csv`, for a human to spot-check -- NOT an automated filter
+    """Write the `n` lowest-`description_similarity` real gold pairs to
+    `low_similarity_examples.csv`, for a human to spot-check. NOT an automated filter
     (see _DESCRIPTION_SIMILARITY_SQL's docstring for why a blind cutoff would discard
     real matches too often to be safe). This is the same SME-review pattern
     `sme_spot_check_sample.csv` already uses elsewhere, just prioritized toward the
     pairs a similarity score flags as worth a second look, rather than a random spread.
-    Excludes pairs with no OFF product_name text at all (missing text, not a text
-    MISMATCH -- a different, already-visible problem via description_similarity=0.0's
-    own count in build_gold_pairs' log line, not something a human review of the text
-    can usefully judge)."""
+    Excludes pairs with no catalog product name text at all: that is missing text, not a
+    text MISMATCH, a different problem already visible via
+    description_similarity=0.0's own count in build_gold_pairs' log line, and not
+    something a human review of the text can usefully judge."""
     path = str(CALIBRATION_DIR / "low_similarity_examples.csv").replace("'", "''")
     con.execute(
         f"""

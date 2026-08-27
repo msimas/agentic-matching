@@ -1,23 +1,25 @@
-"""Hand-authored seed data for the attribute-generation agent loop -- the
-attribute-stage counterpart to blocking/seed_rules.py.
+"""Hand-authored seed data for the attribute-generation agent loop. This is
+the attribute-stage counterpart to blocking/seed_rules.py.
 
-Two independent things live here, both loaded from seed_rules.json so they can be
-edited by a domain expert without touching Python:
+Two independent things live here, both loaded from seed_rules.json so they
+can be edited by a domain expert without touching Python:
 
-  - SEED_ATTRIBUTES["yogurt"]: the *complete, immutable* attribute set given verbatim
-    in the project's vision document (is_greek, is_plain, is_drink, is_baby,
-    fruit_flavored, contains_cereal, fat_level); no seed is provided for "beans" or
-    "breaded_vegetables" -- those attribute sets are left for the LLM agent loop to
-    propose from scratch, as intended.
+  - SEED_ATTRIBUTES["yogurt"]: the complete, immutable attribute set given
+    verbatim in the project's vision document (is_greek, is_plain, is_drink,
+    is_baby, fruit_flavored, contains_cereal, fat_level). No seed is
+    provided for "beans" or "breaded_vegetables"; those attribute sets are
+    left for the LLM agent loop to propose from scratch, as intended.
 
-  - SEED_ATTRIBUTE_NOTES: freeform prompt fragments for blocks that need domain
-    guidance the structured {name, kind, fndds_keywords/catalog_keywords} attribute schema
-    can't express on its own -- e.g. "these two attributes must agree on WHICH specific
-    thing, not just that both have *a* thing of that general kind". Unlike
-    SEED_ATTRIBUTES (yogurt's complete, hand-authored attribute set), a note here
-    doesn't replace the LLM's own proposal -- it is echoed alongside it (see
-    agent_loop.build_attribute_prompt's "guidance" parameter) on every round, as
-    persistent context, not something the LLM's revision iterates away.
+  - SEED_ATTRIBUTE_NOTES: freeform prompt fragments for blocks that need
+    domain guidance the structured {name, kind,
+    fndds_keywords/catalog_keywords} attribute schema cannot express on its
+    own, e.g. "these two attributes must agree on which specific thing, not
+    just that both have a thing of that general kind". Unlike SEED_ATTRIBUTES
+    (yogurt's complete, hand-authored attribute set), a note here does not
+    replace the LLM's own proposal. It is echoed alongside it (see
+    agent_loop.build_attribute_prompt's "guidance" parameter) on every
+    round, as persistent context, not something the LLM's revision iterates
+    away.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ Every other module talks to the server exclusively through that HTTP API (see
 llm/client.py), so switching model or pointing at a remote/already-running server is a
 config change (see .env.example), not a code change.
 
-Ollama is not a hard dependency of this project (see README) -- this module shells out
+Ollama is not a hard dependency of this project (see README). This module shells out
 to the `ollama` CLI rather than importing it as a library, so the rest of the codebase
 has no import-time dependency on it.
 """
@@ -47,14 +47,14 @@ class OllamaServerManager:
        served. `start()` runs `ollama pull <model>` (a no-op, fast, if already present)
        after the server is confirmed reachable.
 
-    No-op (beyond waiting ready + pulling the model) if `LLM_BASE_URL` is already set
-    (assume an externally-managed / remote server that already has the model).
+    No-op (beyond waiting ready + pulling the model) if `LLM_BASE_URL` is already set;
+    that implies an externally-managed / remote server that already has the model.
 
     Requires a reasonably recent Ollama version for its OpenAI-compatible `/v1` API
     (including `/v1/models` for the readiness check, and `response_format` support in
-    `/v1/chat/completions`, which `llm/client.py`'s JSON-mode calls rely on) -- verified
-    against a real Ollama install (qwen3:4b-instruct and others) over the course of this
-    project's development.
+    `/v1/chat/completions`, which `llm/client.py`'s JSON-mode calls rely on). Verified
+    against a real Ollama install (qwen3:4b-instruct and others) during this project's
+    development.
     """
 
     def __init__(self, settings: LLMSettings | None = None) -> None:
@@ -141,12 +141,12 @@ class OllamaServerManager:
 
 
 def get_server_manager(settings: LLMSettings | None = None) -> OllamaServerManager:
-    """Returns an `OllamaServerManager` for `settings` (default: module-level
-    `llm_settings`, i.e. whatever `.env` is set to). Raises if `LLM_DEVICE=mock` or
-    `databricks` -- the mock backend (see llm/mock.py) needs no server since it's a
+    """Return an `OllamaServerManager` for `settings` (default: module-level
+    `llm_settings`, i.e. whatever `.env` is set to). Raise if `LLM_DEVICE=mock` or
+    `databricks`: the mock backend (see llm/mock.py) needs no server since it's a
     pure-Python stand-in, and Databricks Model Serving is always an already-running,
-    externally-managed cloud service (see config.DatabricksSettings) -- neither has
-    anything for get_server_manager to start/stop."""
+    externally-managed cloud service (see config.DatabricksSettings). Neither has
+    anything for get_server_manager to start or stop."""
     settings = settings or llm_settings
     if settings.device in ("mock", "databricks"):
         raise ValueError(
@@ -159,11 +159,11 @@ def get_server_manager(settings: LLMSettings | None = None) -> OllamaServerManag
 if __name__ == "__main__":
     # Standalone entry point: `uv run python -m agentic_matching.llm.server` starts the
     # server (per LLM_MODEL/LLM_HOST/LLM_PORT/... in .env) and blocks in the foreground
-    # until interrupted -- run this in its own terminal, then run the pipeline scripts
-    # against it. Not invoked by any agent-loop script itself: they only ever talk to a
+    # until interrupted. Run this in its own terminal, then run the pipeline scripts
+    # against it. No agent-loop script invokes this itself: they only ever talk to a
     # server that's already listening (llm/client.py connects to
     # LLM_BASE_URL/LLM_HOST:LLM_PORT), so if `LLM_BASE_URL` is unset and no server is
-    # running, they'll fail with a connection error the first time an LLM call is made.
+    # running, they fail with a connection error on the first LLM call.
     configure_logging()
     manager = get_server_manager()
     try:

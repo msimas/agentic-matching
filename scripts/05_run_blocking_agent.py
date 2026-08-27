@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Run the bounded blocking-rule agent loop for a block, materializing the FNDDS/OFF
-candidate subsets under data/blocks/ and logging each round to data/artifacts/."""
+"""Run the bounded blocking-rule agent loop for a block.
+
+Writes the FNDDS/catalog candidate subsets under data/blocks/. Logs each round to
+data/artifacts/."""
 
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ def main(
         typer.echo(
             f"round {r.round}: pair_completeness={r.metrics['pair_completeness']:.3f} "
             f"reduction_ratio={r.metrics['reduction_ratio']:.4f} "
-            f"fndds={r.metrics['n_fndds_block']} off={r.metrics['n_off_block']}"
+            f"fndds={r.metrics['n_fndds_block']} catalog={r.metrics['n_catalog_block']}"
         )
 
 

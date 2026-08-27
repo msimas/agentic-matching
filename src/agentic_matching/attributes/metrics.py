@@ -1,7 +1,8 @@
-"""Fellegi-Sunter EM assumes fields are conditionally independent given match status.
-Before a proposed attribute set is handed to EM, flag pairs of attributes that are too
-associated with each other on the block's own record population (computed by pooling
-both sides' computed values) using Cramer's V.
+"""Fellegi-Sunter EM assumes fields are conditionally independent given
+match status. Before a proposed attribute set is handed to EM, flag pairs
+of attributes that are too associated with each other on the block's own
+record population, using Cramer's V computed by pooling both sides'
+computed values.
 """
 
 from __future__ import annotations
@@ -28,8 +29,9 @@ def cramers_v(x: pd.Series, y: pd.Series) -> float:
 def check_correlations(
     values_df: pd.DataFrame, threshold: float = 0.8
 ) -> list[dict[str, Any]]:
-    """values_df: one column per attribute name, one row per (pooled FNDDS+OFF) record.
-    Returns flags for attribute pairs whose Cramer's V exceeds `threshold`."""
+    """values_df has one column per attribute name and one row per pooled
+    FNDDS+catalog record. Returns flags for attribute pairs whose Cramer's V
+    exceeds `threshold`."""
     flags: list[dict[str, Any]] = []
     cols = list(values_df.columns)
     for i in range(len(cols)):

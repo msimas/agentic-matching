@@ -1,38 +1,44 @@
-"""Decomposed attribute revision: three narrower LLM calls replacing the single
-"revise the whole set at once" call (llm/prompts.py's build_attribute_prompt, used
-only for the "propose from scratch" case now) --
+"""Decomposed attribute revision: three narrower LLM calls that replace the
+single "revise the whole set at once" call (llm/prompts.py's
+build_attribute_prompt, now used only for the "propose from scratch" case).
 
-  1. decide_keep_drop -- for each EXISTING attribute, keep / drop / redefine, and why.
-  2. identify_gap -- given concrete false-positive/false-negative examples, is a
-     genuinely NEW attribute needed, and what concept should it capture.
-  3. define_attributes -- given exactly what (1) and (2) flagged, produce the actual
-     keyword/category definitions -- nothing else, and "keep" attributes are carried
-     forward programmatically, never re-emitted by the LLM.
+  1. decide_keep_drop -- for each existing attribute, decide keep, drop, or
+     redefine, and say why.
+  2. identify_gap -- given concrete false-positive/false-negative examples,
+     decide if a genuinely new attribute is needed, and what concept it
+     should capture.
+  3. define_attributes -- given exactly what (1) and (2) flagged, produce
+     the keyword/category definitions, nothing else. "Keep" attributes are
+     carried forward programmatically and never re-emitted by the LLM.
 
-Motivation, grounded in this project's own real agent-loop runs, not a generic best
-practice: a single big revision call reliably got SOME of several simultaneous asks
-right and silently dropped others -- adopting only 6 of 25 offered blocking
-categories, noticing a degenerate attribute's bad discriminative-power signal but
-never actually dropping it across 6 real rounds. That's a scope/attention problem, not
-a knowledge gap (the model already had everything it needed in each of those cases) --
-so the fix is narrowing what's asked per call, not giving the model more autonomy
-(tool use) or more context (which this project already does extensively, e.g.
-holdout_error_examples, and which alone didn't fix the keep/drop pattern above).
+Motivation, grounded in this project's own agent-loop runs, not a generic
+best practice: a single big revision call reliably got some of several
+simultaneous asks right and silently dropped others. Examples: adopting
+only 6 of 25 offered blocking categories, and noticing a degenerate
+attribute's bad discriminative-power signal but never actually dropping it
+across 6 real rounds. That is a scope/attention problem, not a knowledge
+gap, since the model already had everything it needed in each case. So the
+fix is narrowing what is asked per call, not giving the model more autonomy
+(tool use) or more context. This project already gives extensive context,
+e.g. holdout_error_examples, which alone did not fix the keep/drop pattern
+above.
 
-Stages 1 and 2 support a bounded "need more info before I can decide" round-trip (see
-llm/prompts.py's _NEED_MORE_INFO_NOTE and info_requests.py) -- deliberately not stage
-3, which is closer to pure extraction (given exactly what to define, write the
-keywords) than judgment, and not given tool use / open-ended requests, for the same
-reason the comparison set stayed a fixed, backend-agnostic mechanism elsewhere in this
-project: cheap, bounded, auditable, and reproducible across every LLM backend this
-project supports (mock/Ollama/Databricks), unlike function-calling reliability, which
-varies a lot by model/backend.
+Stages 1 and 2 support a bounded "need more info before I can decide"
+round-trip (see llm/prompts.py's _NEED_MORE_INFO_NOTE and info_requests.py).
+Stage 3 deliberately does not: it is closer to pure extraction (given
+exactly what to define, write the keywords) than judgment. None of the
+stages get tool use or open-ended requests, for the same reason the
+comparison set stayed a fixed, backend-agnostic mechanism elsewhere in this
+project: it is cheap, bounded, auditable, and reproducible across every LLM
+backend this project supports (mock/Ollama/Databricks), unlike
+function-calling reliability, which varies a lot by model/backend.
 
-Shared by attributes/agent_loop.py (standalone loop -- correlation_flags only, no
-trained-model evaluation) and linking/agent_loop.py (richer evaluation +
-discriminative_power + error_examples, since it trains a real model every round) --
-called with whatever signals each caller actually has; a caller with weaker signals
-just gets an emptier keep_drop/gap-identification payload, not a different code path.
+Shared by attributes/agent_loop.py (standalone loop, correlation_flags
+only, no trained-model evaluation) and linking/agent_loop.py (richer
+evaluation, discriminative_power, and error_examples, since it trains a
+real model every round). Each caller passes whatever signals it actually
+has; a caller with weaker signals just gets an emptier
+keep_drop/gap-identification payload, not a different code path.
 """
 
 from __future__ import annotations
@@ -49,11 +55,12 @@ log = logging.getLogger(__name__)
 
 
 def ask_with_followup(client, system: str, user: str, temperature: float, fndds_texts: list[Any], catalog_texts: list[Any]) -> dict[str, Any]:
-    """Calls `client.complete_json`; if the response is a "need_more_info" request
-    (see llm/prompts.py's _NEED_MORE_INFO_NOTE), fulfills it from data already in
-    memory (info_requests.fulfill_requests -- no new query capability, no extra LLM
-    call to gather it) and asks exactly once more with the answers appended. Never
-    loops beyond that one follow-up -- bounded cost, not an open-ended negotiation."""
+    """Call `client.complete_json`. If the response is a "need_more_info"
+    request (see llm/prompts.py's _NEED_MORE_INFO_NOTE), fulfill it from
+    data already in memory (info_requests.fulfill_requests; no new query
+    capability, no extra LLM call to gather it), then ask exactly once more
+    with the answers appended. Never loops beyond that one follow-up:
+    bounded cost, not an open-ended negotiation."""
     response = client.complete_json(system, user, temperature=temperature)
     if isinstance(response, dict) and response.get("status") == "need_more_info":
         requested = response.get("requested") or []
@@ -81,9 +88,10 @@ def decide_keep_drop(
     fndds_texts: list[Any],
     catalog_texts: list[Any],
 ) -> dict[str, str]:
-    """Returns {attribute_name: "keep"|"drop"|"redefine"}. Any attribute the response
-    doesn't mention (shouldn't happen -- the prompt asks for every one by name)
-    defaults to "keep", the conservative choice -- never silently dropped by omission."""
+    """Return {attribute_name: "keep"|"drop"|"redefine"}. Any attribute the
+    response does not mention, which should not happen since the prompt asks
+    for every one by name, defaults to "keep", the conservative choice. An
+    attribute is never silently dropped by omission."""
     if not existing_attributes:
         return {}
     sys_p, user_p = build_keep_drop_prompt(block_name, existing_attributes, correlation_flags, evaluation, guidance)
@@ -109,21 +117,22 @@ def identify_gap(
     catalog_texts: list[Any],
     concept_history: dict[str, list[dict[str, Any]]] | None = None,
 ) -> str | None:
-    """Returns a short concept phrase for a new attribute if one's warranted, else
-    None. Skipped entirely (no LLM call) when there are no concrete error examples to
-    reason from -- the standalone attribute loop (attributes/agent_loop.py) never has
-    these, since it never trains a real model; only linking/agent_loop.py's revision
-    calls do.
+    """Return a short concept phrase for a new attribute if one is
+    warranted, else None. Skipped entirely, with no LLM call, when there are
+    no concrete error examples to reason from. The standalone attribute
+    loop (attributes/agent_loop.py) never has these, since it never trains
+    a real model; only linking/agent_loop.py's revision calls do.
 
-    `concept_history` (linking/agent_loop.py only -- see its docstring there) is every
-    concept identified so far THIS RUN, whatever attribute(s) got defined for it, and
-    why each was auto-dropped once trained -- passed straight through to the prompt so
-    the model can recognize "I already tried this and it failed" itself instead of
-    that recognition depending on string-matching a guidance note (verified real case:
-    the standalone auto_dropped-name guidance note didn't stop "preparation method"
-    from being re-identified 3 rounds running under 3 different attribute names, each
-    auto-dropped in turn -- the concept-level history was real and available, just
-    never actually shown to this specific call)."""
+    `concept_history` (linking/agent_loop.py only; see its docstring there)
+    lists every concept identified so far this run, whatever attribute(s)
+    got defined for it, and why each was auto-dropped once trained. It is
+    passed straight through to the prompt so the model can recognize "I
+    already tried this and it failed" itself, instead of that recognition
+    depending on string-matching a guidance note. Verified case: the
+    standalone auto_dropped-name guidance note did not stop "preparation
+    method" from being re-identified across 3 rounds under 3 different
+    attribute names, each auto-dropped in turn. The concept-level history
+    was real and available, just never shown to this specific call."""
     if not error_examples or not (error_examples.get("false_positives") or error_examples.get("false_negatives")):
         return None
     sys_p, user_p = build_gap_identification_prompt(block_name, error_examples, existing_attributes, guidance, concept_history)
@@ -146,22 +155,24 @@ def define_attributes(
     temperature: float,
     concept_history: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Applies "keep" decisions programmatically (carried forward unchanged, never
-    re-emitted by the LLM -- an unchanged attribute has no reason to risk the LLM
-    corrupting it, e.g. the verified real case earlier this session where a revision
-    dropped an attribute's keywords while only meaning to update its description).
-    Asks the LLM only for "redefine"/new-from-gap definitions -- nothing else.
+    """Apply "keep" decisions programmatically: carried forward unchanged,
+    never re-emitted by the LLM. An unchanged attribute has no reason to
+    risk the LLM corrupting it. Verified case: a revision once dropped an
+    attribute's keywords while only meaning to update its description. Asks
+    the LLM only for "redefine"/new-from-gap definitions, nothing else.
 
-    Guards against a verified real collision (beans, LLM_DEVICE=databricks): the gap
-    concept's "to_define" entry has no name (that's the whole point -- it's asking the
-    LLM to invent one), and the definition call used to have no visibility into which
-    names were already taken. The LLM's "new" attribute for a "specific bean type" gap
-    came back named identically to the kept `beans_contains_meat` (near-duplicate
-    keywords, nothing to do with bean type), and nothing caught it -- both survived
-    into the merged list, and splink silently double-trained that one comparison.
-    Telling the LLM the taken names (build_definition_prompt's existing_names) fixes
-    the common case; the post-hoc filter below is the backstop for when it ignores
-    that anyway -- never trust a single layer for something this cheap to double-check."""
+    Guards against a verified collision (beans, LLM_DEVICE=databricks): the
+    gap concept's "to_define" entry has no name, since the LLM is being
+    asked to invent one, and the definition call used to have no visibility
+    into which names were already taken. The LLM's "new" attribute for a
+    "specific bean type" gap came back named identically to the kept
+    `beans_contains_meat` (near-duplicate keywords, unrelated to bean type),
+    and nothing caught it. Both survived into the merged list, and splink
+    silently double-trained that one comparison. Telling the LLM the taken
+    names (build_definition_prompt's existing_names) fixes the common case;
+    the post-hoc filter below is the backstop for when it ignores that
+    anyway. Never trust a single layer for something this cheap to
+    double-check."""
     by_name = {a["name"]: a for a in existing_attributes}
     kept = [by_name[name] for name, action in decisions.items() if action == "keep" and name in by_name]
     redefine_names = [name for name, action in decisions.items() if action == "redefine" and name in by_name]
@@ -172,9 +183,9 @@ def define_attributes(
         gap_entry = {"reason": f"new attribute needed: {gap_concept}"}
         prior = (concept_history or {}).get(gap_concept.strip().lower())
         if prior:
-            # This exact concept was already tried and failed before this run's
-            # definition step gets a chance to repeat the same keyword shape blind --
-            # see revise_attributes' docstring for the verified case this fixes.
+            # This exact concept was already tried and failed, before this run's
+            # definition step could blindly repeat the same keyword shape. See
+            # revise_attributes' docstring for the verified case this fixes.
             gap_entry["prior_attempts_for_this_concept"] = prior
         to_define.append(gap_entry)
     if not to_define:
@@ -187,7 +198,7 @@ def define_attributes(
     new_defs = filter_valid_attributes(response.get("attributes", []) or [])
 
     kept_names = {a["name"] for a in kept}
-    allowed_new_names = set(redefine_names)  # a redefinition is allowed to keep its name; a gap attribute is not
+    allowed_new_names = set(redefine_names)  # A redefinition may keep its name; a gap attribute may not.
     deduped: list[dict[str, Any]] = []
     seen_names: set[str] = set()
     for a in new_defs:
@@ -226,21 +237,24 @@ def revise_attributes(
     temperature: float,
     concept_history: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], str, str | None]:
-    """Top-level orchestration of the three stages. Returns (attrs, rationale,
-    gap_concept) -- the decomposed flow doesn't produce one "rationale" string the way
-    the old single-call prompt did, so one is synthesized here from the stage
-    decisions, for the same artifact-logging purpose (see attributes/agent_loop.py's
-    AttributeRound.rationale). gap_concept is also returned on its own (not just
-    embedded in the rationale string) so a caller that trains a real model across
-    rounds (linking/agent_loop.py) can track it across rounds to detect thrashing --
-    the same concept being proposed, auto-dropped for no discriminating power, and
-    proposed again under a new attribute name -- without resorting to parsing it back
-    out of the rationale text.
+    """Top-level orchestration of the three stages.
 
-    `concept_history` (see identify_gap's docstring) is forwarded to both identify_gap
-    (so it can recognize a concept it's about to re-propose already failed) and
-    define_attributes (so a redefinition attempt sees exactly what keyword shape
-    already failed for that concept, not just that it should "try something else")."""
+    Returns (attrs, rationale, gap_concept). The decomposed flow does not
+    produce one "rationale" string the way the old single-call prompt did,
+    so one is synthesized here from the stage decisions, for the same
+    artifact-logging purpose (see attributes/agent_loop.py's
+    AttributeRound.rationale). gap_concept is also returned on its own, not
+    just embedded in the rationale string, so a caller that trains a real
+    model across rounds (linking/agent_loop.py) can track it to detect
+    thrashing: the same concept being proposed, auto-dropped for no
+    discriminating power, and proposed again under a new attribute name.
+    This avoids parsing the concept back out of the rationale text.
+
+    `concept_history` (see identify_gap's docstring) is forwarded to both
+    identify_gap, so it can recognize a concept it is about to re-propose
+    already failed, and to define_attributes, so a redefinition attempt
+    sees exactly what keyword shape already failed for that concept, not
+    just that it should try something else."""
     decisions = decide_keep_drop(
         client, block_name, existing_attributes, correlation_flags, evaluation, guidance, temperature, fndds_texts, catalog_texts
     )

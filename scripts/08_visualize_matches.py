@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Generate splink's built-in Altair/HTML charts for a block's trained linkage model,
-for visual evaluation of the matches (see linking/charts.py)."""
+"""Generate splink's built-in Altair/HTML charts for a block's trained linkage model.
+
+Use these charts to visually evaluate the matches. See linking/charts.py."""
 
 from __future__ import annotations
 
@@ -20,9 +21,8 @@ def _check_block(block: str) -> None:
 
 
 def _run(fn: Callable[[], object]) -> None:
-    # charts.ChartGenerationError already carries a clear, block/chart-specific message
-    # (see its docstring) -- print that instead of the raw upstream splink/duckdb
-    # traceback, and exit non-zero rather than crashing typer's own handler.
+    # charts.ChartGenerationError already has a clear, block/chart-specific message.
+    # Print that instead of the raw splink/duckdb traceback, and exit non-zero.
     try:
         out = fn()
     except charts.ChartGenerationError as e:
@@ -40,8 +40,8 @@ def waterfall(
     ),
     threshold: float = typer.Option(0.0, help="Minimum match_probability to consider."),
 ) -> None:
-    """Waterfall chart: how each comparison contributed to the final match score, for
-    a selection of pairs."""
+    """Waterfall chart: shows how each comparison contributed to the final match
+    score, for a selection of pairs."""
     configure_logging()
     _check_block(block)
     _run(lambda: charts.waterfall_chart(block, n=n, mode=mode, threshold=threshold))  # type: ignore[arg-type]

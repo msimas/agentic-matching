@@ -21,8 +21,8 @@ def test_prefers_fewer_correlation_flags():
 
 
 def test_last_round_with_more_flags_than_an_earlier_round_is_not_selected():
-    # The motivating case: loop hits max_rounds before returning to 0 flags -- the
-    # LAST round isn't necessarily the best one produced.
+    # The motivating case: the loop hits max_rounds before returning to 0 flags. The
+    # LAST round is not necessarily the best one produced.
     r0 = _round(0, ATTRS_A, n_flags=0)
     r1 = _round(1, ATTRS_B, n_flags=3)
     assert select_final_attributes([r0, r1]) == ATTRS_A

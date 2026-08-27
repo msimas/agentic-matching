@@ -24,14 +24,15 @@ def test_disjoint_text_is_similarity_zero():
 
 
 def test_partial_overlap_is_between_zero_and_one():
-    # {black, beans} vs {beans, low, sodium} -> intersection={beans}, union has 4 -> 0.25
+    # {black, beans} vs {beans, low, sodium}: intersection is {beans}, union has 4
+    # words, so similarity is 0.25.
     sim = _similarity("Black Beans", "Beans Low Sodium")
     assert 0.0 < sim < 1.0
 
 
 def test_both_empty_is_zero_not_a_crash():
-    # Real verified case: this is what a NULL/empty OFF product_name produces --
-    # treated as zero similarity (no signal), not undefined/NaN.
+    # Real verified case: a NULL or empty catalog product name produces this input.
+    # It scores as zero similarity (no signal), not undefined or NaN.
     assert _similarity(None, None) == 0.0
     assert _similarity("", "") == 0.0
 
@@ -42,16 +43,16 @@ def test_one_side_empty_is_zero():
 
 
 def test_word_order_does_not_matter():
-    # Jaccard is set-based -- word order is irrelevant, unlike e.g. Jaro-Winkler.
+    # Jaccard similarity is set-based, so word order does not matter, unlike Jaro-Winkler.
     assert _similarity("Beans Black Canned", "Canned Black Beans") == 1.0
 
 
 def test_real_verified_case_cross_language_listing_scores_zero():
-    # Real case found in this project's own gold_pairs data (English Branded
-    # description vs. French OFF product name for the SAME physical product) -- a zero
-    # score here is expected and correct for a naive bag-of-words check; this is
-    # exactly why description_similarity is a review signal, not an auto-filter (see
-    # _DESCRIPTION_SIMILARITY_SQL's docstring in calibration.py).
+    # Real case found in this project's gold_pairs data: an English Branded
+    # description vs. a French-language catalog product name for the same physical product.
+    # A zero score here is expected and correct for a naive bag-of-words check.
+    # This is exactly why description_similarity is a review signal, not an
+    # auto-filter. See _DESCRIPTION_SIMILARITY_SQL's docstring in calibration.py.
     sim = _similarity(
         "DARE, BRETON, WHITE BEAN CRACKERS WITH SALT & PEPPER",
         "Craquelin haricots blancs avec sel et poivre",

@@ -17,8 +17,8 @@ def test_f1_pct_of_ceiling_absent_when_cur_f1_missing():
 
 
 def test_f1_pct_of_ceiling_absent_when_ceiling_is_zero():
-    # A holdout sample with zero resolvable true OFF items -- division would be
-    # meaningless, not just a crash to dodge.
+    # A holdout sample with zero resolvable true catalog items. Division would be
+    # meaningless here, not just a crash to avoid.
     result = _derived_evaluation_signals(0.0, 0.0, None)
     assert "f1_pct_of_ceiling" not in result
 

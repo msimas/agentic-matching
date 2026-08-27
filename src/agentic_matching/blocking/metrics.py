@@ -1,17 +1,18 @@
 """Blocking-rule evaluation: pair completeness, reduction ratio, and block-size
 diagnostics.
 
-FNDDS has no UPC, so there is no direct FNDDS<->OFF gold-match population to measure
-pair completeness against. Per the project's calibration design (see calibration.py),
-we use the Branded<->OFF UPC-matched gold pairs as a proxy: Branded Foods' free-text
-fields (description, branded_food_category) stand in for what FNDDS's text fields would
-look like, since both are USDA product-level text descriptions of the same general kind.
+FNDDS has no UPC, so there is no direct FNDDS<->catalog gold-match population to
+measure pair completeness against. Per the project's calibration design (see
+calibration.py), this uses the Branded<->catalog UPC-matched gold pairs as a
+proxy. Branded Foods' free-text fields (description, branded_food_category)
+stand in for FNDDS's text fields, since both are USDA product-level text
+descriptions of the same general kind.
 
-"True" block membership for a gold pair (needed to compute pair completeness) is
-determined by a canonical keyword independent of whatever rule the LLM is currently
-proposing (to avoid circularity): a pair belongs to the block if the block's canonical
-term appears in the Branded side's category text OR the OFF side's category/product
-text.
+"True" block membership for a gold pair (needed to compute pair
+completeness) is determined by a canonical keyword, independent of whatever
+rule the LLM is currently proposing, to avoid circularity. A pair belongs to
+the block if the block's canonical term appears in the Branded side's
+category text or the catalog side's category/product text.
 """
 
 from __future__ import annotations
@@ -26,13 +27,13 @@ from agentic_matching.config import FDC_DUCKDB_PATH, OFF_SEARCH_TEXT_PARQUET
 
 log = logging.getLogger(__name__)
 
-# Canonical ground-truth term(s) per block, used ONLY to determine calibration-proxy
-# block membership (and to seed round-0 samples/category options) -- never shown to the
-# LLM as part of the candidate rule it's evaluated on. A list, not a single string,
-# because not every block anchors to one word: "breaded_vegetables" has no single term
-# that works (FNDDS's own "breaded" entries are almost all chicken/turkey/fish, not
-# vegetables -- the concept lives in FNDDS's "Fried vegetables" WWEIA category instead,
-# and "fried" alone is far too broad a keyword), so its anchor is several specific
+# Canonical ground-truth term(s) per block, used only to determine calibration-proxy
+# block membership, and to seed round-0 samples/category options. Never shown to the
+# LLM as part of the candidate rule it is evaluated on. A list, not a single string,
+# because not every block anchors to one word. "breaded_vegetables" has no single term
+# that works: FNDDS's own "breaded" entries are almost all chicken/turkey/fish, not
+# vegetables. The concept lives in FNDDS's "Fried vegetables" WWEIA category instead,
+# and "fried" alone is far too broad a keyword. So its anchor is several specific
 # dish-name terms OR'd together instead.
 CANONICAL_BLOCK_TERMS: dict[str, list[str]] = {
     "yogurt": ["yogurt"],
@@ -42,43 +43,52 @@ CANONICAL_BLOCK_TERMS: dict[str, list[str]] = {
         "fried mushroom", "fried cauliflower", "fried eggplant", "fried squash",
         "fried green tomato", "fried green bean", "fried broccoli",
         "vegetable tempura", "pakora", "fried pickle",
-        # "sweet potato fries"/"sweet potato tot"/"yuca fries" deliberately dropped:
-        # the block's definition was refined to "breaded" vegetables specifically, not
-        # just "fried" ones (see blocking/seed_rules.py's exclude_keywords, which now
-        # exclude "fries"/"fry"/"french fries" on both sides for the same reason) --
-        # keeping these plain-fried, unbreaded items in the calibration ground truth
-        # would make pair_completeness/holdout f1 structurally unrecoverable (they'd
-        # always disagree with the rule they're supposed to be calibrating against),
-        # not a genuine measure of match quality. Verified: with them still listed here,
-        # pair_completeness and linking holdout f1 both read exactly 0.0 despite the
-        # actual matches (matches_breaded_vegetables_round0.csv) looking correct
-        # (Pakora<->Pakora, Vegetable Tempura<->Vegetable Tempura, ~0.87 probability).
+        # "sweet potato fries"/"sweet potato tot"/"yuca fries" are deliberately
+        # dropped. The block's definition was refined to "breaded" vegetables
+        # specifically, not just "fried" ones (see blocking/seed_rules.py's
+        # exclude_keywords, which now exclude "fries"/"fry"/"french fries" on
+        # both sides for the same reason). Keeping these plain-fried, unbreaded
+        # items in the calibration ground truth would make pair_completeness and
+        # holdout f1 structurally unrecoverable, since they would always
+        # disagree with the rule they are supposed to calibrate against, not a
+        # genuine measure of match quality. Verified: with them still listed
+        # here, pair_completeness and linking holdout f1 both read exactly 0.0,
+        # despite the actual matches (matches_breaded_vegetables_round0.csv)
+        # looking correct (Pakora<->Pakora, Vegetable Tempura<->Vegetable
+        # Tempura, ~0.87 probability).
     ],
 }
 
 
 def combined_exclude_keywords(rule: dict[str, Any]) -> list[str]:
-    """The union of both sides' exclude_keywords from a blocking rule -- used to keep
-    the calibration ground truth (pair_completeness/holdout, below) honest about the
-    same false-positive patterns the rule itself was told to exclude."""
+    """Return the union of both sides' exclude_keywords from a blocking rule.
+
+    Used to keep the calibration ground truth (pair_completeness/holdout,
+    below) honest about the same false-positive patterns the rule itself was
+    told to exclude."""
     excludes = {k.lower() for k in rule.get("fndds", {}).get("exclude_keywords", []) if k}
     excludes |= {k.lower() for k in rule.get("catalog", {}).get("exclude_keywords", []) if k}
     return sorted(excludes)
 
 
 def exclude_predicate_sql(text_col: str, excludes: list[str]) -> str:
-    """OR'd LIKE predicate over `excludes` against `text_col` -- "FALSE" (matches
-    nothing) if there are none, so callers can unconditionally wrap with `NOT (...)`."""
+    """Build an OR'd LIKE predicate over `excludes` against `text_col`.
+
+    Returns "FALSE" (matches nothing) if there are none, so callers can
+    unconditionally wrap it with `NOT (...)`."""
     if not excludes:
         return "FALSE"
     return "(" + " OR ".join(f"{text_col} LIKE '%{e.replace(chr(39), chr(39)*2)}%'" for e in excludes) + ")"
 
 
 def term_predicate_sql(text_col: str, block_name: str) -> str:
-    """OR'd LIKE predicate over CANONICAL_BLOCK_TERMS[block_name] against `text_col`.
-    Shared by pair_completeness (below) and blocking/agent_loop.py's round-0 sampling
-    and category-options lookup -- anywhere the canonical (withheld-from-the-LLM)
-    anchor term(s) are used to identify plausibly-in-block records."""
+    """Build an OR'd LIKE predicate over CANONICAL_BLOCK_TERMS[block_name] against
+    `text_col`.
+
+    Shared by pair_completeness (below) and blocking/agent_loop.py's round-0
+    sampling and category-options lookup: anywhere the canonical anchor
+    term(s), withheld from the LLM, are used to identify plausibly-in-block
+    records."""
     terms = [t.lower().replace("'", "''") for t in CANONICAL_BLOCK_TERMS[block_name]]
     return "(" + " OR ".join(f"{text_col} LIKE '%{t}%'" for t in terms) + ")"
 
@@ -134,26 +144,25 @@ def pair_completeness(
 ) -> dict[str, Any]:
     branded_term_pred = term_predicate_sql("lower(coalesce(branded_food_category, ''))", block_name)
     catalog_term_pred = term_predicate_sql("lower(array_to_string(catalog_categories_tags, ' '))", block_name)
-    # A canonical term matched against a *category* string, not a product name, can be
-    # much coarser than intended: verified case (this project's "breaded_vegetables"
-    # block) -- Branded Foods lumps onion rings into one mega-category, "French Fries,
+    # A canonical term matched against a category string, not a product name, can be
+    # much coarser than intended. Verified case (this project's "breaded_vegetables"
+    # block): Branded Foods lumps onion rings into one mega-category, "French Fries,
     # Potatoes & Onion Rings", so the canonical term "onion ring" alone pulled ~3,947
-    # gold pairs into true_block via *that whole category*, the overwhelming majority of
-    # which are plain fries/potato products, not onion rings. The rule's own
-    # exclude_keywords (e.g. "fries", "fry") already encode exactly this kind of
-    # false-positive pattern for the *block* predicate below -- applying the same
-    # excludes to the true_block definition itself keeps the calibration ground truth
-    # consistent with the domain knowledge the rule was given, instead of silently
-    # scoring the rule against a ground truth it was explicitly told to disagree with.
+    # gold pairs into true_block via that whole category, and most of those are plain
+    # fries/potato products, not onion rings. The rule's own exclude_keywords (e.g.
+    # "fries", "fry") already encode this false-positive pattern for the block
+    # predicate below. Applying the same excludes to the true_block definition keeps
+    # the calibration ground truth consistent with the rule's own domain knowledge,
+    # instead of scoring the rule against a ground truth it was told to disagree with.
     excludes = combined_exclude_keywords(rule)
     branded_exclude_pred = exclude_predicate_sql("lower(coalesce(branded_food_category, ''))", excludes)
     catalog_exclude_pred = exclude_predicate_sql("lower(array_to_string(catalog_categories_tags, ' '))", excludes)
-    # Branded Foods (the FNDDS-side text stand-in here -- see module docstring) has no
-    # WWEIA-equivalent categorization, so the fndds-side category predicate can't be
-    # evaluated against this proxy; category_col=None falls back to keywords only for
-    # this side. The OFF side's real categories_tags IS available in gold_pairs.
-    # No explicit lower() needed here anymore -- _side_predicate_sql wraps its own
-    # text_col internally now (see its docstring for the real bug that fixed).
+    # Branded Foods (the FNDDS-side text stand-in here, see module docstring) has no
+    # WWEIA-equivalent categorization, so the fndds-side category predicate cannot be
+    # evaluated against this proxy. category_col=None falls back to keywords only for
+    # this side. The catalog side's real categories_tags is available in gold_pairs.
+    # No explicit lower() is needed here: _side_predicate_sql wraps its own text_col
+    # internally (see its docstring for the bug that fixed).
     fndds_pred = fndds_predicate_sql(rule, text_col="fndds_style_description", category_col=None)
     catalog_pred = catalog_predicate_sql(rule, text_col="coalesce(catalog_product_name, '')", category_col="catalog_categories_tags")
     row = con.execute(

@@ -14,8 +14,8 @@ def test_order_independent():
 
 
 def test_same_names_different_content_are_not_equal():
-    # The exact bug this function fixes: a "redefine" that keeps the name but changes
-    # keywords must NOT look identical to a name-only comparison.
+    # This is the bug this function fixes. A "redefine" keeps the name but changes
+    # keywords. A name-only comparison would wrongly treat it as identical.
     assert attribute_set_signature([A, B]) != attribute_set_signature([A_REDEFINED, B])
 
 

@@ -1,6 +1,6 @@
 """Prompt templates for the two agentic loops: blocking-rule proposal/revision and
 matching-attribute proposal/revision. Each builder returns (system, user) message
-strings; the LLM is always instructed to reply with a single JSON object matching a
+strings. The LLM is always instructed to reply with a single JSON object matching a
 documented schema, since `ChatClient.complete_json` parses the reply as JSON.
 """
 
@@ -12,25 +12,24 @@ from typing import Any
 from agentic_matching.catalog_source import ACTIVE_CATALOG_SOURCE
 
 # The pluggable "second side"'s human-readable name, interpolated into every
-# LLM-facing prompt below instead of a hardcoded "Open Food Facts (OFF)" -- swapping
+# LLM-facing prompt below instead of a hardcoded "Open Food Facts (OFF)". Swapping
 # ACTIVE_CATALOG_SOURCE (see catalog_source.py) changes what the LLM is told it's
 # linking FNDDS against, with no prompt-text edits required.
 _CATALOG_DISPLAY_NAME = ACTIVE_CATALOG_SOURCE.display_name
 
 
 def _round_floats(obj: Any, ndigits: int = 4) -> Any:
-    """Recursively rounds every float in a payload to `ndigits` decimal places before
-    it's serialized into a prompt. Metrics computed from raw division (precision,
-    recall, f1, category_*, max_achievable_*, Cramer's V, match_probability, ...)
-    otherwise reach the LLM at full float precision (e.g.
-    0.037940379403794036) -- wasted tokens, and it makes round-to-round trends
-    (should be the whole point of showing several numbers side by side) harder to
-    eyeball than four decimal places ever would be. Applied once, uniformly, right
-    before every build_*_prompt's final json.dumps, rather than rounded ad hoc at each
-    metric's point of computation (easy to miss one; this can't miss any).
+    """Round every float in a payload to `ndigits` decimal places before it's
+    serialized into a prompt. Metrics computed from raw division (precision, recall,
+    f1, category_*, max_achievable_*, Cramer's V, match_probability, ...) otherwise
+    reach the LLM at full float precision (e.g. 0.037940379403794036): wasted tokens,
+    and it makes round-to-round trends harder to eyeball than four decimal places
+    would. Applied once, uniformly, right before every build_*_prompt's final
+    json.dumps, rather than rounded ad hoc at each metric's point of computation
+    (easy to miss one; this can't miss any).
 
-    Leaves everything else untouched -- notably bool, since isinstance(True, int) is
-    True in Python and `isinstance(obj, float)` deliberately does NOT also catch it."""
+    Leaves everything else untouched, notably bool: isinstance(True, int) is True in
+    Python, and `isinstance(obj, float)` deliberately does NOT also catch it."""
     if isinstance(obj, float):
         return round(obj, ndigits)
     if isinstance(obj, dict):
@@ -41,16 +40,16 @@ def _round_floats(obj: Any, ndigits: int = 4) -> Any:
 
 
 def _summarize_attributes(attrs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Strips an attribute list down to name/kind/description (+ just the category
-    NAMES for a categorical attribute, no keyword lists) -- for prompts that decide
+    """Strip an attribute list down to name/kind/description, plus just the category
+    NAMES for a categorical attribute (no keyword lists). For prompts that decide
     whether to keep/drop/redefine an attribute or whether a new one is needed, not
     prompts that write or judge its actual keyword content. A categorical attribute
     like a real bean_type can carry a dozen categories' worth of fndds_keywords/
     catalog_keywords; none of that bulk helps a keep/drop or gap-need judgment (that's
-    what attribute_discriminative_power/error_examples are for), it just adds tokens
-    and risks the model nitpicking specific keywords instead of the decision it's
-    actually being asked for. build_definition_prompt is unaffected -- it never
-    receives existing_attributes' full definitions in the first place (only
+    what attribute_discriminative_power/error_examples are for). It just adds tokens
+    and risks the model nitpicking specific keywords instead of answering the
+    question it's actually being asked. build_definition_prompt is unaffected: it
+    never receives existing_attributes' full definitions in the first place (only
     existing_attribute_names), so there's nothing to trim there."""
     summarized = []
     for a in attrs:
@@ -153,15 +152,15 @@ def build_blocking_prompt(
         "catalog_sample_product_names": catalog_samples[:40],
     }
     if notes:
-        # Freeform domain guidance from blocking/seed_rules.py -- not a structured
-        # keyword/category list, so it wouldn't fit previous_rule's shape; echoed every
-        # round (unlike previous_rule, which only seeds round 0) since it's persistent
-        # knowledge about the block, not rule state being iterated on.
+        # Freeform domain guidance from blocking/seed_rules.py. Not a structured
+        # keyword/category list, so it wouldn't fit previous_rule's shape. Echoed
+        # every round (unlike previous_rule, which only seeds round 0), since it's
+        # persistent knowledge about the block, not rule state being iterated on.
         payload["domain_notes"] = notes
     if linking_feedback:
         # A finding from outer_loop.diagnose_blocking_problem, echoed every round of a
-        # re-blocking attempt (see run_blocking_agent's `linking_feedback` parameter) --
-        # unlike `notes`, this isn't hand-authored domain knowledge, it's an empirical
+        # re-blocking attempt (see run_blocking_agent's `linking_feedback` parameter).
+        # Unlike `notes`, this isn't hand-authored domain knowledge; it's an empirical
         # observation from a previous end-to-end run of this exact block.
         payload["prior_linking_findings"] = linking_feedback
     if corpus_stats is not None:
@@ -177,7 +176,7 @@ def build_blocking_prompt(
             "ratio based on these metrics, or keep it unchanged if it looks optimal."
         )
     elif previous_rule is not None:
-        # A seed rule (see blocking/seed_rules.py) with no metrics yet -- an SME- or
+        # A seed rule (see blocking/seed_rules.py) with no metrics yet: an SME- or
         # config-provided starting point (e.g. hand-picked exclude_keywords) for round
         # 0, not yet evaluated. Frame it as a starting point to refine, not something
         # to discard in favor of proposing from scratch.
@@ -191,6 +190,178 @@ def build_blocking_prompt(
     else:
         payload["instruction"] = f"Propose an initial blocking rule for the '{block_name}' block."
     return _BLOCKING_SYSTEM, json.dumps(_round_floats(payload), indent=2)
+
+
+def _rule_items(rule: dict[str, Any]) -> list[dict[str, str]]:
+    """Flatten a rule dict ({"fndds": {...}, "catalog": {...}}) into one entry per
+    keyword/category/exclude_keyword, tagged with which side and field it came from.
+    Shared by build_blocking_keep_drop_prompt (every existing item, for a keep/drop
+    decision) and the merge logic in blocking/revision.py (which needs the same flat
+    view to rebuild a nested rule from a flat list of decisions)."""
+    items = []
+    for side in ("fndds", "catalog"):
+        for field in ("keywords", "categories", "exclude_keywords"):
+            for value in rule.get(side, {}).get(field, []) or []:
+                items.append({"side": side, "field": field, "value": value})
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Decomposed blocking-rule revision: two narrower calls (keep/drop, then propose new
+# items) replacing the single "revise the whole rule at once" call above
+# (build_blocking_prompt), for revision rounds specifically. Round 0's "propose from
+# scratch" call (no seed, no previous rule) still uses build_blocking_prompt
+# unchanged, since there's nothing to keep/drop/add-to yet -- same split
+# attributes/revision.py makes for its own round 0.
+#
+# See blocking/revision.py's module docstring for why: the same "single big call
+# silently drops some of several simultaneous asks" failure mode that motivated
+# attributes/revision.py applies here too (a revision can drop an exclude_keyword it
+# was supposed to keep, or adopt only a handful of the many offered category_options),
+# and a blocking rule's items (bare strings, not named attributes) don't need
+# attributes' third "define" stage: an item is either kept as-is or proposed verbatim,
+# never redefined.
+# ---------------------------------------------------------------------------
+
+_BLOCKING_KEEP_DROP_SYSTEM = """\
+You are reviewing an EXISTING blocking rule for record-linkage between USDA \
+FoodData Central FNDDS records and Open Food Facts (OFF) records, for a single \
+product category ("block"), and deciding what to do with EACH ITEM in it -- nothing \
+else. A later, separate step will propose any new keywords/categories/exclude_keywords \
+to ADD; here you only decide "keep" or "drop" for each item already in the rule, and why.
+
+A blocking rule for a side (fndds or catalog) is a boolean predicate over that side's data:
+  - "keywords": lowercase substrings; a record is IN the block if its raw \
+    description/product-name text contains ANY of them.
+  - "categories": exact category values -- a record is IN the block if its category \
+    field equals (fndds) or contains (catalog) any of them.
+  - "exclude_keywords": lowercase substrings that, if present, take a record OUT of \
+    the block even if a keyword/category matched.
+
+You will be shown "existing_items": every keyword/category/exclude_keyword currently \
+in the rule, tagged with which side ("fndds"/"catalog") and field \
+("keywords"/"categories"/"exclude_keywords") it belongs to. You may also be shown \
+"previous_round_metrics" (pair completeness / reduction ratio the CURRENT rule \
+achieves against a calibration sample, plus block sizes -- a low pair_completeness \
+suggests something is excluding too much, e.g. an exclude_keyword that is too \
+aggressive; a low reduction_ratio suggests something is letting in too much), \
+"domain_notes" (freeform domain-expert guidance, treat as authoritative), and \
+"prior_linking_findings" (a factual finding from a previous end-to-end run through \
+attribute-generation and linking specifically implicating this rule).
+
+Default to keeping an item unless you have a specific reason to drop it (e.g. it is \
+plainly generic/boilerplate, or the metrics point at it as a real cause of low \
+pair_completeness or low reduction_ratio) -- this call should mostly leave the rule \
+alone, only actually dropping items when there is a concrete reason.
+
+Reply with ONLY a JSON object:
+{
+  "decisions": [
+    {"side": "fndds", "field": "keywords", "value": "<one of existing_items' values>", "action": "keep", "reason": "..."},
+    {"side": "catalog", "field": "exclude_keywords", "value": "<...>", "action": "drop", "reason": "..."}
+  ]
+}
+Include EVERY item in existing_items exactly once, in any order.""".replace(
+    "Open Food Facts (OFF)", _CATALOG_DISPLAY_NAME
+)
+
+
+def build_blocking_keep_drop_prompt(
+    block_name: str,
+    existing_rule: dict[str, Any],
+    metrics: dict[str, Any] | None,
+    notes: str | None,
+    linking_feedback: str | None,
+) -> tuple[str, str]:
+    payload: dict[str, Any] = {"block_name": block_name, "existing_items": _rule_items(existing_rule)}
+    if notes:
+        payload["domain_notes"] = notes
+    if linking_feedback:
+        payload["prior_linking_findings"] = linking_feedback
+    if metrics is not None:
+        payload["previous_round_metrics"] = metrics
+    return _BLOCKING_KEEP_DROP_SYSTEM, json.dumps(_round_floats(payload), indent=2)
+
+
+_BLOCKING_NEW_ITEMS_SYSTEM = """\
+You are proposing NEW additions to a blocking rule for record-linkage between USDA \
+FoodData Central FNDDS records and Open Food Facts (OFF) records, for a single \
+product category ("block") -- specifically, ONLY new keywords/categories/ \
+exclude_keywords to ADD to "kept_rule" below (already decided as worth keeping by an \
+earlier step); do not repeat anything already in kept_rule, and do not propose \
+dropping anything from it -- that decision is already made.
+
+A blocking rule for a side (fndds or catalog) is a boolean predicate over that side's data:
+  - "keywords": lowercase substrings; a record is IN the block if its raw \
+    description/product-name text contains ANY of them. Tested against the record's \
+    own name/description ONLY, never category or annotation text.
+  - "categories": exact category values (see "category_options" below) -- a record is \
+    IN the block if its category field equals (fndds) or contains (catalog) any of them. \
+    Prefer this over keywords whenever a clearly on-topic category exists.
+  - "exclude_keywords": lowercase substrings that, if present, take a record OUT of \
+    the block even if a keyword/category matched (use sparingly, only for clear \
+    false-positive patterns you observe in the samples).
+
+Two keyword pitfalls to avoid, both verified to actually happen with this prompt:
+  - Boilerplate false positives: FNDDS's "Additional Description" field is full of \
+    variant-annotations shared across many unrelated categories -- a keyword that \
+    looks narrow in a sample can still match wildly unrelated records. Prefer keywords \
+    conceptually tied to the block itself (its own name and clear synonyms) over \
+    generic descriptive/modifier words.
+  - Catalog-wide-common terms: avoid proposing any term from "catalog_wide_common_terms" \
+    (below) as a standalone keyword unless it's genuinely central to this specific \
+    block -- a term matching a large fraction of the whole catalog will let in many \
+    unrelated products no matter how narrow this block seems from the samples alone.
+
+You will be shown "kept_rule" (the rule so far, after keep/drop), a few dozen sample \
+records from each side, "category_options" (the most common category values among \
+records already plausibly in this block, with counts -- pick from these, don't invent \
+category names), "corpus_stats" (each side's total catalog size and \
+"catalog_wide_common_terms"), and optionally "previous_round_metrics"/"domain_notes"/ \
+"prior_linking_findings" (same meaning as elsewhere in this project).
+
+Only propose an addition if it would concretely improve pair completeness (broaden) \
+or reduction ratio (narrow, via an exclude_keyword) -- an empty response for a side/ \
+field that's already in good shape is a valid, expected answer, not a failure to find \
+something.
+
+Reply with ONLY a JSON object:
+{
+  "fndds": {"new_keywords": [...], "new_categories": [...], "new_exclude_keywords": [...]},
+  "catalog": {"new_keywords": [...], "new_categories": [...], "new_exclude_keywords": [...]},
+  "rationale": "one or two sentences"
+}
+""".replace("Open Food Facts (OFF)", _CATALOG_DISPLAY_NAME)
+
+
+def build_blocking_new_items_prompt(
+    block_name: str,
+    kept_rule: dict[str, Any],
+    fndds_samples: list[str],
+    catalog_samples: list[str],
+    metrics: dict[str, Any] | None,
+    corpus_stats: dict[str, Any] | None,
+    category_options: dict[str, Any] | None,
+    notes: str | None,
+    linking_feedback: str | None,
+) -> tuple[str, str]:
+    payload: dict[str, Any] = {
+        "block_name": block_name,
+        "kept_rule": kept_rule,
+        "fndds_sample_descriptions": fndds_samples[:40],
+        "catalog_sample_product_names": catalog_samples[:40],
+    }
+    if notes:
+        payload["domain_notes"] = notes
+    if linking_feedback:
+        payload["prior_linking_findings"] = linking_feedback
+    if corpus_stats is not None:
+        payload["corpus_stats"] = corpus_stats
+    if category_options is not None:
+        payload["category_options"] = category_options
+    if metrics is not None:
+        payload["previous_round_metrics"] = metrics
+    return _BLOCKING_NEW_ITEMS_SYSTEM, json.dumps(_round_floats(payload), indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +457,7 @@ def build_attribute_prompt(
     candidate_terms: list[dict[str, Any]] | None = None,
     guidance: str | None = None,
 ) -> tuple[str, str]:
-    """"Propose from scratch" only -- there's no `existing_attributes` case anymore.
+    """"Propose from scratch" only; there's no `existing_attributes` case anymore.
     Revising an existing set is handled by the three decomposed prompts below
     (build_keep_drop_prompt / build_gap_identification_prompt /
     build_definition_prompt), used via attributes/revision.py::revise_attributes."""
@@ -295,8 +466,8 @@ def build_attribute_prompt(
         "sample_candidate_pairs": sample_pairs[:30],
     }
     if guidance:
-        # Freeform domain guidance from attributes/seed_rules.py's SEED_ATTRIBUTE_NOTES --
-        # echoed every round (not just round 0), same rationale as build_blocking_
+        # Freeform domain guidance from attributes/seed_rules.py's SEED_ATTRIBUTE_NOTES.
+        # Echoed every round (not just round 0), same rationale as build_blocking_
         # prompt's "notes" parameter: persistent context about the block, not state the
         # LLM's revision is expected to iterate away.
         payload["domain_guidance"] = guidance
@@ -309,20 +480,20 @@ def build_attribute_prompt(
 
 
 # ---------------------------------------------------------------------------
-# Decomposed attribute revision -- three narrower calls (keep/drop, gap
-# identification, definition) replacing the single "revise everything at once" call
-# above, for revision rounds specifically (round 0's "propose from scratch" call
-# still uses build_attribute_prompt unchanged -- there's nothing to keep/drop/gap-fill
-# yet). See attributes/revision.py's module docstring for why: this project's own
-# real agent-loop runs repeatedly showed a single big revision call getting SOME of
-# several simultaneous asks right and silently dropping others (adopting 6 of 25
-# offered categories; noticing a degenerate attribute's bad signal but never actually
-# dropping it) -- a narrower, single-purpose call per decision is a more direct fix
-# for that than either giving the model more autonomy (tools) or more context alone
-# (which this project already does extensively, e.g. holdout_error_examples).
+# Decomposed attribute revision: three narrower calls (keep/drop, gap identification,
+# definition) replacing the single "revise everything at once" call above, for
+# revision rounds specifically. Round 0's "propose from scratch" call still uses
+# build_attribute_prompt unchanged, since there's nothing to keep/drop/gap-fill yet.
+# See attributes/revision.py's module docstring for why: real agent-loop runs
+# repeatedly showed a single big revision call getting SOME of several simultaneous
+# asks right and silently dropping others (adopting 6 of 25 offered categories;
+# noticing a degenerate attribute's bad signal but never actually dropping it). A
+# narrower, single-purpose call per decision fixes that more directly than either
+# giving the model more autonomy (tools) or more context alone (which this project
+# already does extensively, e.g. holdout_error_examples).
 #
 # Stages 1 and 2 (not 3, which is closer to pure extraction than judgment) support an
-# alternate "need more info before I can decide" response shape -- see
+# alternate "need more info before I can decide" response shape; see
 # _NEED_MORE_INFO_NOTE, appended to both those system prompts.
 # ---------------------------------------------------------------------------
 

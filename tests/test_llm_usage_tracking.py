@@ -6,9 +6,10 @@ from agentic_matching.llm.mock import MockChatClient
 
 
 def _settings(**kwargs) -> LLMSettings:
-    # See test_llm_server.py's _settings for why _env_file=None: isolates from a real
-    # dev's .env (e.g. LLM_DEVICE=databricks) so these tests build a plain ollama-style
-    # client -- constructing it never makes a network call, only complete_json does.
+    # _env_file=None isolates these tests from the real .env file. See
+    # test_llm_server.py's _settings for details. This builds a plain ollama-style
+    # client. Constructing the client never makes a network call. Only
+    # complete_json does.
     return LLMSettings(_env_file=None, **kwargs)
 
 
@@ -29,8 +30,8 @@ def test_record_usage_accumulates_across_calls():
 
 
 def test_record_usage_counts_the_call_even_when_usage_is_none():
-    # A backend that doesn't report usage still made a real call -- the call count
-    # must reflect that even though the token counts can't.
+    # A backend that does not report usage still made a real call. The call
+    # count must reflect that, even though the token counts cannot.
     client = _client()
     client._record_usage(None)
     assert client.usage_totals == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -38,7 +39,7 @@ def test_record_usage_counts_the_call_even_when_usage_is_none():
 
 def test_record_usage_missing_keys_default_to_zero_not_crash():
     client = _client()
-    client._record_usage({"prompt_tokens": 10})  # no completion_tokens/total_tokens key
+    client._record_usage({"prompt_tokens": 10})  # missing completion_tokens and total_tokens keys
     assert client.usage_totals == {"calls": 1, "prompt_tokens": 10, "completion_tokens": 0, "total_tokens": 0}
 
 
@@ -52,9 +53,9 @@ def test_log_usage_summary_does_not_crash_with_or_without_label(caplog):
 
 
 def test_mock_client_has_usage_totals_and_stays_zero():
-    # MockChatClient makes no real API calls -- reporting nonzero usage would be
-    # fabricated, not estimated, so it must inherit ChatClient's zeroed accumulator
-    # and never touch it.
+    # MockChatClient makes no real API calls. Reporting nonzero usage would be
+    # fabricated, not estimated. It must inherit ChatClient's zeroed accumulator
+    # and never update it.
     client = MockChatClient()
     assert client.usage_totals == {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     client.complete_json("sys", '{"existing_attributes": [], "decisions": []}')

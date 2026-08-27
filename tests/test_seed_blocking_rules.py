@@ -91,21 +91,21 @@ def test_catalog_category_no_match():
 
 
 def test_category_and_keyword_both_required():
-    # POC change: keywords and categories are AND'd, not OR'd, when both are given
-    # (see rules.py's module docstring for why) -- a record needs both to be in-block.
+    # POC change: keywords and categories are AND'd, not OR'd, when both are given.
+    # See rules.py's module docstring for why. A record needs both to be in-block.
     rule = {"fndds": {"keywords": ["yogurt"], "categories": ["Yogurt, regular"]}}
-    # Category matches but keyword doesn't -> no longer sufficient on its own.
+    # Category matches but keyword does not: no longer sufficient on its own.
     assert not _category_member(rule, "fndds", "Yogurt, regular", text="Cultured dairy blend")
-    # Keyword matches but category doesn't -> no longer sufficient on its own.
+    # Keyword matches but category does not: no longer sufficient on its own.
     assert not _category_member(rule, "fndds", "Other", text="Yogurt tube")
-    # Both match -> in-block.
+    # Both match, so the record is in-block.
     assert _category_member(rule, "fndds", "Yogurt, regular", text="Yogurt tube")
 
 
 def test_missing_category_value_excludes_despite_keyword_match():
     # The concrete motivating case: a record with NO category value at all (NULL,
-    # common on the OFF side -- verified ~60% of the OFF catalog overall, see
-    # README's "Known constraints") can never satisfy the category clause, so once a
+    # common on the catalog side, verified at about 60% of the catalog overall, see
+    # README's "Known constraints") can never satisfy the category clause. Once a
     # rule specifies categories, such a record is excluded even if its text is an
     # unambiguous keyword match.
     rule = {"catalog": {"keywords": ["bean"], "categories": ["en:canned-common-beans"]}}
@@ -127,8 +127,9 @@ def test_no_category_col_falls_back_to_false_when_no_keywords():
 
 def test_never_useful_keyword_stripped_from_predicate():
     # Verified real case: LLM_DEVICE=ollama/qwen3:1.7b proposed "with" as an FNDDS
-    # keyword for the yogurt block, matching "chicken with gravy", "pasta with sauce",
-    # etc. -- this must never reach the generated SQL regardless of who proposed it.
+    # keyword for the yogurt block. It matched "chicken with gravy", "pasta with
+    # sauce", and more. This must never reach the generated SQL, no matter who
+    # proposed it.
     rule = {"fndds": {"keywords": ["yogurt", "with"]}}
     predicate = fndds_predicate_sql(rule, category_col=None)
     assert "with" not in predicate
@@ -153,16 +154,16 @@ def test_catalog_side_also_sanitizes_never_useful_keywords():
 
 # -- case-insensitivity is guaranteed by the predicate itself, not the caller --------
 #
-# Verified real bug: blocking/agent_loop.py's materialize_block (and metrics.py's
-# block_sizes) both passed the RAW `description` column, never pre-lowered by the
-# caller -- DuckDB's LIKE is case-sensitive by default, so a lowercase keyword like
-# "fried mushrooms" against the real, Title-Case "Fried mushrooms" matched ZERO rows.
-# This silently broke the `breaded_vegetables` block (short, keyword-first FNDDS
-# descriptions -- the keyword needed to match starts capitalized) while going
-# unnoticed on blocks like `beans`, where a generic keyword often happens to already
-# appear lowercase mid-description ("Black beans"). These tests query genuinely
-# UN-lowered text -- unlike `_member`/`_category_member` above, which always
-# pre-lowered their fake data and so could never have caught this.
+# Verified real bug: blocking/agent_loop.py's materialize_block, and metrics.py's
+# block_sizes, both passed the RAW `description` column, never pre-lowered by the
+# caller. DuckDB's LIKE is case-sensitive by default, so a lowercase keyword like
+# "fried mushrooms" matched ZERO rows against the real, Title-Case "Fried mushrooms".
+# This silently broke the `breaded_vegetables` block, where short, keyword-first
+# FNDDS descriptions start with the capitalized keyword that needs to match. It went
+# unnoticed on blocks like `beans`, where a generic keyword often already appears
+# lowercase mid-description ("Black beans"). These tests query genuinely UN-lowered
+# text. `_member`/`_category_member` above always pre-lowered their fake data, so
+# they could never have caught this.
 
 
 def _raw_member(rule: dict, side: str, text: str) -> bool:
@@ -183,9 +184,9 @@ def test_fndds_keyword_matches_title_case_text_without_caller_lowering():
 
 def test_fndds_keyword_matches_when_match_is_at_the_very_start():
     # The exact shape of the real breaded_vegetables failure: the keyword phrase is
-    # also the first word(s) of the description, so it's capitalized by normal
-    # sentence-case convention -- the case a mid-string match (like "bean" in "Black
-    # beans") could accidentally dodge even under the old, broken behavior.
+    # also the first word(s) of the description, so normal sentence-case convention
+    # capitalizes it. A mid-string match (like "bean" in "Black beans") could
+    # accidentally dodge this even under the old, broken behavior.
     rule = {"fndds": {"keywords": ["sweet potato fries"]}}
     assert _raw_member(rule, "fndds", "Sweet potato fries, NFS")
 

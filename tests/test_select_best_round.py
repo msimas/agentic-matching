@@ -30,11 +30,11 @@ def test_prefers_higher_f1_when_neither_collapsed():
 
 
 def test_real_regression_case_yogurt_qwen3_8b():
-    # Verified real case: round 3 reached f1=0.048 with 55,516 confident real matches;
-    # round 4/5 regressed to f1=0.024 (merely "looks like round 0's baseline", not
-    # obviously catastrophic on f1 alone) with ZERO confident matches -- a collapse
-    # only visible via plausibility, not the holdout f1 metric. This is the case that
-    # motivated select_best_round existing at all.
+    # Verified real case: round 3 reached f1=0.048 with 55,516 confident real
+    # matches. Round 4/5 regressed to f1=0.024, with ZERO confident matches. On f1
+    # alone this merely looks like round 0's baseline, not obviously catastrophic.
+    # The collapse was visible only via plausibility, not the holdout f1 metric.
+    # This is the case that motivated select_best_round existing at all.
     rounds = [
         _round(0, f1=0.0237, n_pairs=0),
         _round(1, f1=0.0421, n_pairs=54634),

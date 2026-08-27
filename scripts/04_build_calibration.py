@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Build the Branded<->OFF calibration (gold-match) dataset: gold pairs, stratified
-SME spot-check sample, and train/holdout split."""
+"""Build the Branded<->catalog calibration dataset.
+
+This is the gold-match dataset. It has gold pairs, a stratified SME spot-check
+sample, and a train/holdout split."""
 
 from __future__ import annotations
 

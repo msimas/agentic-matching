@@ -5,11 +5,11 @@ copy of `food.csv` (only rows for that data_type) plus shared reference tables
 (`nutrient.csv`, `food_attribute_type.csv`, `measure_unit.csv`, ...) that are identical
 across zips. This step:
   1. Loads every per-dataset Parquet table as a raw DuckDB table (dataset slug prefixed).
-  2. Unions + de-duplicates the reference tables that are repeated across zips.
+  2. Unions and de-duplicates the reference tables that are repeated across zips.
   3. Builds one unified view per dataset type (v_foundation, v_sr_legacy, v_fndds,
      v_branded), each joined from food + its dataset-specific table + food category /
      WWEIA category + an "Additional Description" pivot from food_attribute, all keyed
-     on fdc_id — this is the direct USDA-side linkage the vision asks for.
+     on fdc_id. This is the direct USDA-side linkage the project targets.
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ def _load_raw_tables(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def _build_reference_tables(con: duckdb.DuckDBPyConnection) -> None:
-    """Union + de-dup tables that are repeated verbatim (or near-verbatim) across the
-    four dataset zips: nutrient, food_attribute_type, measure_unit."""
+    """Union and de-duplicate tables that are repeated verbatim (or near-verbatim)
+    across the four dataset zips: nutrient, food_attribute_type, measure_unit."""
     con.execute(
         """
         CREATE OR REPLACE TABLE nutrient AS
@@ -74,9 +74,10 @@ def _build_reference_tables(con: duckdb.DuckDBPyConnection) -> None:
         """
     )
     # food.csv: each zip only contains rows for its own data_type(s) (Foundation's also
-    # includes related acquisition/market sample sub-records) -> union covers all fdc_ids.
-    # branded__food carries a few extra columns (market_country, trade_channel,
-    # microbe_data) not present in the other three zips -> select the common columns.
+    # includes related acquisition/market sample sub-records), so the union covers all
+    # fdc_ids. branded__food carries a few extra columns (market_country,
+    # trade_channel, microbe_data) not present in the other three zips, so select only
+    # the common columns.
     common_food_cols = "fdc_id, data_type, description, food_category_id, publication_date"
     con.execute(
         f"""
@@ -105,8 +106,8 @@ def _build_reference_tables(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def _additional_description_pivot_sql(slug: str) -> str:
-    """FNDDS (and other datasets) store a free-text 'Additional Description' as a row
-    in food_attribute rather than a column; pivot it to one row per fdc_id."""
+    """FNDDS (and other datasets) store a free-text "Additional Description" as a row
+    in food_attribute rather than a column. Pivot it to one row per fdc_id."""
     return f"""
         SELECT
             fa.fdc_id,

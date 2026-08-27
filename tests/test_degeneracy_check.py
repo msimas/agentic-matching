@@ -23,7 +23,7 @@ def test_healthy_comparison_has_no_flags():
 
 
 def test_detects_label_switching():
-    # More-agreement level has LOWER m_probability than the less-agreement level below it.
+    # The higher-agreement level has a lower m_probability than the level below it.
     settings = _settings(
         levels=[
             {"m_probability": 0.2, "u_probability": 0.1},

@@ -5,8 +5,8 @@ from agentic_matching.config import DatabricksSettings, LLMSettings, _model_name
 
 
 def _llm_settings(**kwargs) -> LLMSettings:
-    """See test_llm_server.py's identical helper for why `_env_file=None` -- isolates
-    these tests from whatever the real project .env currently has set."""
+    """`_env_file=None` isolates these tests from the project's real .env file.
+    See test_llm_server.py for the identical helper."""
     return LLMSettings(_env_file=None, **kwargs)
 
 
@@ -16,9 +16,9 @@ def _databricks_settings(**kwargs) -> DatabricksSettings:
 
 @pytest.fixture
 def databricks(monkeypatch):
-    """Swap the module-level `databricks_settings` singleton (what LLMSettings'
-    effective_* properties actually read) for an isolated instance, so these tests
-    don't depend on -- or clobber -- the real project .env's Databricks credentials."""
+    """Swap the module-level `databricks_settings` singleton for an isolated instance.
+    LLMSettings' effective_* properties read this singleton. The swap keeps these
+    tests from depending on, or clobbering, the real project .env's credentials."""
 
     def _set(**kwargs):
         instance = _databricks_settings(**kwargs)

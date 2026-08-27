@@ -22,8 +22,8 @@ def test_collapsed_attribute_column_returned():
 
 def test_label_switching_attribute_column_returned():
     # Verified real case: beans_preparation_method showed label_switching in every
-    # round of the block's history (true pairs agreed 0% of the time vs 0.2% for
-    # random decoys) -- see degenerate_attribute_columns's docstring.
+    # round of the block's history. True pairs agreed 0% of the time, vs 0.2% for
+    # random decoys. See degenerate_attribute_columns's docstring.
     flags = [{"kind": "label_switching", "column": "beans_preparation_method"}]
     assert degenerate_attribute_columns(flags, {"beans_preparation_method"}) == ["beans_preparation_method"]
 
@@ -35,9 +35,9 @@ def test_untrained_attribute_column_returned():
 
 def test_label_switching_on_description_excluded_by_default():
     # description's 3-level JaroWinklerAtThresholds comparison is structurally
-    # different from an attribute's 2-level ExactMatch -- label_switching there is a
-    # blocking-shaped question, not "this attribute has no signal", so it must never
-    # be returned regardless of `kinds`.
+    # different from an attribute's 2-level ExactMatch. label_switching there is a
+    # blocking-shaped question, not "this attribute has no signal". It must never be
+    # returned, regardless of `kinds`.
     flags = [{"kind": "label_switching", "column": "description"}]
     assert degenerate_attribute_columns(flags, {"fat_level"}) == []
 
@@ -54,8 +54,8 @@ def test_mixed_flags_only_attribute_ones_returned():
 
 
 def test_custom_kinds_restricts_to_collapsed_only():
-    # outer_loop.diagnose_blocking_problem's use case: only "collapsed" should count,
-    # matching its own narrower, already-documented scope.
+    # outer_loop.diagnose_blocking_problem's use case: only "collapsed" should count.
+    # This matches its own narrower, documented scope.
     flags = [
         {"kind": "collapsed", "column": "beans_is_bean_dip"},
         {"kind": "label_switching", "column": "beans_preparation_method"},

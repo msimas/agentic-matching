@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Build data/fdc.duckdb: raw per-dataset tables + unified per-dataset-type views
-(v_fndds, v_sr_legacy, v_foundation, v_branded), all joined on fdc_id. Also builds the
-corpus-wide profiling artifacts (token/category frequency over the full datasets) that
-the blocking and matching-attribute agent loops use to ground LLM proposals in real
-catalog statistics -- see profiling.py."""
+"""Build data/fdc.duckdb.
+
+The database has raw per-dataset tables and unified views per dataset type
+(v_fndds, v_sr_legacy, v_foundation, v_branded), joined on fdc_id.
+
+This script also builds corpus-wide profiling artifacts: token and category
+frequency over the full datasets. The blocking and matching-attribute agent
+loops use these artifacts to ground LLM proposals in real catalog statistics.
+See profiling.py for details."""
 
 from __future__ import annotations
 

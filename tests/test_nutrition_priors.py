@@ -54,9 +54,9 @@ def test_classifies_dietary_classification_plant_based_hyphenated_and_spaced():
 
 
 def test_dietary_classification_checked_before_nutrient_dense():
-    # "vegetarian" attributes often mention "meat" in their own description (e.g.
-    # "contains no meat") -- must classify as dietary_classification, not
-    # nutrient_dense, despite "meat" being a NUTRIENT_DENSE_TERMS member too.
+    # "vegetarian" attributes often mention "meat" in their own description (for
+    # example "contains no meat"). This must classify as dietary_classification, not
+    # nutrient_dense, even though "meat" is also a NUTRIENT_DENSE_TERMS member.
     attr = {"name": "beans_is_vegetarian", "description": "Indicates the product is vegetarian (contains no meat)."}
     assert classify_nutrition_significance(attr) == "dietary_classification"
 
@@ -104,12 +104,12 @@ def test_original_settings_dict_not_mutated():
 
 
 def test_nutrition_significant_attribute_blended_toward_prior():
-    # m_data == u_data -> zero inherent separation (strength_weight=0), combined with
-    # n_true_pairs=0 (sample_weight=0) -> weight=0 -> fully the prior. (A nonzero-gap
-    # m_data/u_data pair at n_true_pairs=0 is covered separately by
-    # test_already_strong_fit_overrides_the_prior_regardless_of_sample_size below --
-    # since _blend became strength-aware, "zero sample count" alone no longer implies
-    # "zero weight" when the fit's own separation is real.)
+    # m_data == u_data gives zero inherent separation (strength_weight=0). Combined
+    # with n_true_pairs=0 (sample_weight=0), the total weight is 0, so the result is
+    # fully the prior. A nonzero-gap m_data/u_data pair at n_true_pairs=0 is covered
+    # separately by test_already_strong_fit_overrides_the_prior_regardless_of_sample_size
+    # below. Since _blend became strength-aware, a zero sample count alone no longer
+    # implies zero weight when the fit's own separation is real.
     m_data, u_data = 0.5, 0.5
     settings = _settings_with_comparison("beans_contains_meat", m_data, u_data)
     attrs = [{"name": "beans_contains_meat", "description": "contains meat"}]
@@ -125,9 +125,9 @@ def test_nutrition_significant_attribute_blended_toward_prior():
 def test_already_strong_fit_overrides_the_prior_regardless_of_sample_size():
     # Real case this exists for (breaded_vegetables, LLM_DEVICE=databricks):
     # vegetable_type's real EM fit (m~0.9997, u~0.077) already separates far more
-    # confidently than CALORIE_DENSE_PRIOR itself asserts, even with n_true_pairs=0 --
-    # the prior should contribute ~nothing, not pull a strong fit down toward its own
-    # weaker assertion.
+    # confidently than CALORIE_DENSE_PRIOR itself asserts, even with n_true_pairs=0.
+    # The prior should contribute almost nothing here. It must not pull a strong fit
+    # down toward its own weaker assertion.
     m_data, u_data = 0.9997, 0.077
     settings = _settings_with_comparison("breaded_vegetables_vegetable_type", m_data, u_data)
     attrs = [{"name": "breaded_vegetables_vegetable_type", "description": "The specific vegetable being fried or breaded."}]
@@ -141,9 +141,10 @@ def test_already_strong_fit_overrides_the_prior_regardless_of_sample_size():
 
 def test_weak_fit_still_falls_back_to_sample_size_floor():
     # The real, previously-tuned beans_contains_meat case (see MAX_PRIOR_WEIGHT's
-    # docstring): a weak/ambiguous EM-only fit, well-populated with true pairs, should
-    # land on exactly the sample-size-only weight -- strength_weight contributes
-    # ~nothing here since the fit barely separates match from non-match at all.
+    # docstring): a weak, ambiguous EM-only fit, well-populated with true pairs,
+    # should land on exactly the sample-size-only weight. strength_weight
+    # contributes almost nothing here, since the fit barely separates match from
+    # non-match at all.
     m_data, u_data = 0.547, 0.479
     settings = _settings_with_comparison("beans_contains_meat", m_data, u_data)
     attrs = [{"name": "beans_contains_meat", "description": "contains meat"}]
@@ -162,7 +163,7 @@ def test_weight_caps_below_one_even_with_abundant_data():
     exact = result["comparisons"][0]["comparison_levels"][1]
     expected_m = MAX_PRIOR_WEIGHT * m_data + (1 - MAX_PRIOR_WEIGHT) * NUTRIENT_DENSE_PRIOR[0]
     assert exact["m_probability"] == pytest.approx(expected_m)
-    # Never fully trusts EM regardless of sample size.
+    # The result never fully trusts EM, regardless of sample size.
     assert exact["m_probability"] != pytest.approx(m_data)
 
 
@@ -185,7 +186,8 @@ def test_dietary_classification_attribute_uses_its_own_prior():
 
 
 def test_missing_discriminative_power_entry_defaults_to_zero_true_pairs():
-    # No entry for this attribute in discriminative_power -> n_true_pairs=0 -> prior dominates fully.
+    # With no entry for this attribute in discriminative_power, n_true_pairs
+    # defaults to 0, so the prior dominates fully.
     settings = _settings_with_comparison("beans_contains_meat", 0.9, 0.9)
     attrs = [{"name": "beans_contains_meat", "description": "contains meat"}]
     result = apply_nutrition_priors(settings, attrs, [])
@@ -214,24 +216,24 @@ def test_non_two_level_comparison_skipped_without_error():
 
 def test_description_comparison_never_touched_by_apply_nutrition_priors():
     settings = _settings_with_comparison("description", 0.9, 0.1)
-    # Even if somehow classified (it wouldn't be, since it's not in `attrs`), only
-    # comparisons whose column matches an attribute name are ever considered.
+    # This comparison would not be classified anyway, since it is not in `attrs`.
+    # Only comparisons whose column matches an attribute name are ever considered.
     attrs = [{"name": "beans_contains_meat", "description": "contains meat"}]
     result = apply_nutrition_priors(settings, attrs, [])
     assert result == settings
 
 
 # dampen_description_weight and its tests were removed along with the `description`
-# splink comparison itself -- see nutrition_priors.py's module docstring for why.
+# splink comparison itself. See nutrition_priors.py's module docstring for why.
 
 
-# -- untrained comparison (m_probability/u_probability missing) -- real verified crash --
+# -- untrained comparison (m_probability/u_probability missing): real verified crash --
 
 
 def test_apply_nutrition_priors_untrained_attribute_does_not_crash():
-    # Verified real crash (beans, LLM_DEVICE=databricks): EM doesn't always fully
-    # train every comparison every round ("no m values are trained" is a real, valid
-    # splink outcome) -- exact_level["m_probability"] can be missing, and a plain
+    # Verified real crash (beans, LLM_DEVICE=databricks): EM does not always fully
+    # train every comparison every round. "No m values are trained" is a real, valid
+    # splink outcome. exact_level["m_probability"] can be missing, and a plain
     # dict[...] access raised KeyError, taking down the whole round.
     settings = {
         "comparisons": [
@@ -248,7 +250,7 @@ def test_apply_nutrition_priors_untrained_attribute_does_not_crash():
     attrs = [{"name": "beans_contains_meat", "description": "contains meat"}]
     result = apply_nutrition_priors(settings, attrs, [{"attribute": "beans_contains_meat", "n_true_pairs": 500}])
     exact = result["comparisons"][0]["comparison_levels"][1]
-    # No EM estimate to blend with -> trust the prior alone.
+    # No EM estimate to blend with, so the result trusts the prior alone.
     assert exact["m_probability"] == pytest.approx(NUTRIENT_DENSE_PRIOR[0])
     assert exact["u_probability"] == pytest.approx(NUTRIENT_DENSE_PRIOR[1])
 

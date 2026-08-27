@@ -26,6 +26,6 @@ def test_multiline_json_body_preserved():
 
 
 def test_unfenced_content_with_backticks_inside_untouched():
-    # No leading/trailing fence -- must not be mangled.
+    # No leading or trailing fence. This must not be mangled.
     content = 'not fenced ``` mid-string ``` still not fenced'
     assert _strip_code_fence(content) == content

@@ -1,26 +1,26 @@
 """Bounded (max_outer_rounds, default 2) outer loop that closes the feedback gap the
-three inner agent loops leave open: blocking/agent_loop.py never sees anything from
+three inner agent loops leave open. blocking/agent_loop.py never sees anything from
 attributes or linking, and linking/agent_loop.py only ever revises the ATTRIBUTE set,
 never the blocking rule that determined which records were even candidates in the
-first place. A weak result after linking can be caused by either -- but only attribute
-revision was previously automated; a genuinely too-narrow (or wrongly-excluding)
-blocking rule required a human to notice and manually re-run blocking with a hint (as
+first place. A weak result after linking can be caused by either, but only attribute
+revision was previously automated. A genuinely too-narrow (or wrongly-excluding)
+blocking rule required a human to notice and manually re-run blocking with a hint, as
 happened for this project's own "breaded_vegetables" and "yogurt" blocks, more than
-once, before this module existed).
+once, before this module existed.
 
 Each outer round runs the full blocking -> attributes -> linking pipeline once, then
 `diagnose_blocking_problem` inspects the LAST linking round for a small, deliberately
-narrow set of symptoms that specifically implicate blocking (not attributes -- those are
+narrow set of symptoms that specifically implicate blocking, not attributes (those are
 already the inner linking loop's job to fix). If one fires, the finding is fed back into
 another blocking round via `run_blocking_agent`'s `linking_feedback` parameter and the
-whole pipeline runs again; if not, the outer loop stops -- success or otherwise, this is
+whole pipeline runs again. If not, the outer loop stops, success or otherwise: this is
 NOT a search for a "perfect" block, just a check for a structural blocking problem that
 attribute revision can't resolve on its own.
 
 Bounded low (2, not the inner loops' 3) because each outer round is a full cycle of
-real-LLM calls across all three stages -- this can add up to a long wall-clock time
+real-LLM calls across all three stages. This can add up to a long wall-clock time
 depending on the LLM backend in use (see e.g. the yogurt/breaded_vegetables re-runs
-earlier in this project's history) -- so this is "give re-blocking one chance," not an
+earlier in this project's history), so this is "give re-blocking one chance," not an
 open-ended search.
 """
 
@@ -63,15 +63,15 @@ STAGE_ARTIFACT_GLOBS: dict[str, tuple[str, ...]] = {
 def _copy_forward_skipped_stage(block_name: str, run_dir: Path, stage: str) -> None:
     """Copy `stage`'s artifacts from the most recent PREVIOUS run into `run_dir`, so a
     run that skips a stage (see run_outer_loop's `steps`) still leaves a complete,
-    self-contained folder behind -- one that looks like every other run's, not one
+    self-contained folder behind: one that looks like every other run's, not one
     silently missing the files a skipped stage would normally produce.
 
-    Raises FileNotFoundError -- not a silent no-op -- if there's no previous run for
-    this block at all, or the most recent previous run doesn't actually have this
-    stage's expected artifacts either (e.g. it also skipped that stage, or failed
-    before completing it). An incomplete copy would be worse than an incomplete
-    folder: it would look complete without being one, whereas this fails loudly at the
-    moment the gap would first cause a problem, not later against best_round_so_far,
+    Raises FileNotFoundError, not a silent no-op, if there's no previous run for this
+    block at all, or the most recent previous run doesn't actually have this stage's
+    expected artifacts either (e.g. it also skipped that stage, or failed before
+    completing it). An incomplete copy would be worse than an incomplete folder: it
+    would look complete without being one. This instead fails loudly at the moment the
+    gap would first cause a problem, not later against best_round_so_far,
     diagnose_blocking_problem, or an SME who assumes something a run's folder claims
     to have but doesn't."""
     previous = latest_run_dir(block_name, before=run_dir.name)
@@ -81,12 +81,12 @@ def _copy_forward_skipped_stage(block_name: str, run_dir: Path, stage: str) -> N
             f"exists under {ARTIFACTS_DIR / block_name} to copy its artifacts forward "
             f"from. Run with '{stage}' included at least once before skipping it."
         )
-    # Resolve every pattern BEFORE creating run_dir or copying anything -- a partial
+    # Resolve every pattern BEFORE creating run_dir or copying anything: a partial
     # failure partway through must leave no trace (no empty/half-populated run_dir
-    # behind), not just fail loudly. Verified real case while building this: an early
-    # version created run_dir eagerly, then raised on the first missing pattern,
-    # leaving a stray empty directory on disk that a subsequent latest_run_dir lookup
-    # could itself mistake for a "previous run."
+    # behind), not just fail loudly. An early version created run_dir eagerly, then
+    # raised on the first missing pattern, leaving a stray empty directory on disk
+    # that a subsequent latest_run_dir lookup could itself mistake for a "previous
+    # run."
     matches_by_pattern: dict[str, list[Path]] = {}
     for pattern in STAGE_ARTIFACT_GLOBS[stage]:
         matches = list(previous.glob(pattern))
@@ -117,7 +117,7 @@ def _copy_forward_skipped_stage(block_name: str, run_dir: Path, stage: str) -> N
 
 # Every real linking round this project has produced, even for its thinnest/most
 # degenerate block ("breaded_vegetables" at its narrowest), has cleared several hundred
-# raw candidate pairs -- this floor is set well below that, as a "clearly too few to
+# raw candidate pairs. This floor is set well below that, as a "clearly too few to
 # plausibly contain a working model" line, not a tuned optimum. See LinkingRound's
 # n_candidate_pairs docstring for why this checks the raw count, not plausibility's
 # confident-match count.
@@ -135,17 +135,17 @@ class OuterRound:
 
 def diagnose_blocking_problem(rounds: list[LinkingRound]) -> str | None:
     """Inspect a completed linking loop's rounds for symptoms that specifically point
-    at the BLOCKING rule, not the attribute set -- attribute-shaped weaknesses (poor
+    at the BLOCKING rule, not the attribute set. Attribute-shaped weaknesses (poor
     holdout f1 with plenty of candidate pairs and a non-degenerate model, low
     attribute_discriminative_power on individual attributes) are exactly what the inner
-    linking loop's own attribute-revision step already exists to fix, so they're
-    deliberately NOT reasons to re-block here; only checks the BEST round (see
-    linking.agent_loop.select_best_round), not just the chronologically last one --
+    linking loop's own attribute-revision step already exists to fix, so they are
+    deliberately NOT reasons to re-block here. Only checks the BEST round (see
+    linking.agent_loop.select_best_round), not just the chronologically last one:
     that's what actually ends up as the deliverable, so it's what the diagnosis (and
     outer_loop's own reported final_n_candidate_pairs/final_holdout_f1) should reflect,
     not whatever a later, possibly-regressed round happened to leave behind.
 
-    Returns a concise, factual finding string (fed to build_blocking_prompt as
+    Return a concise, factual finding string (fed to build_blocking_prompt as
     `linking_feedback`) if triggered, else None.
     """
     if not rounds:
@@ -158,22 +158,22 @@ def diagnose_blocking_problem(rounds: list[LinkingRound]) -> str | None:
             f"after {len(rounds)} round(s) of attribute revision, well below a usable "
             f"threshold ({MIN_CANDIDATE_PAIRS})"
         )
-    # Only a collapsed NON-attribute comparison implicates blocking -- a collapsed
+    # Only a collapsed NON-attribute comparison implicates blocking. A collapsed
     # *attribute* comparison means that one derived attribute carries no discriminating
     # signal in this block, which is an attribute-shaped problem, not a blocking one
     # (see degenerate_attribute_columns's docstring). The inner linking loop now
     # proactively drops those itself before a round is even recorded (see
     # run_linking_agent's retrain-on-degeneracy loop), so this should rarely fire on an
-    # attribute name in practice -- excluded here regardless, as a correctness
-    # guarantee rather than something that merely happens to hold today. Used to
-    # reliably mean `description` specifically (its own fuzzy text comparison showed
-    # this in effectively every trained round across every block tested, and
-    # re-blocking never actually fixed it) -- `description` is no longer a comparison
-    # at all (see splink_model.build_comparisons' docstring), so this condition is now
-    # expected to rarely if ever fire; kept as a generic guarantee, not deleted,
-    # in case a future comparison develops the same failure mode.
+    # attribute name in practice. Excluded here regardless, as a correctness guarantee
+    # rather than something that merely happens to hold today. This used to reliably
+    # mean `description` specifically (its own fuzzy text comparison showed this in
+    # effectively every trained round across every block tested, and re-blocking never
+    # actually fixed it). `description` is no longer a comparison at all (see
+    # splink_model.build_comparisons' docstring), so this condition is now expected to
+    # rarely if ever fire; kept as a generic guarantee, not deleted, in case a future
+    # comparison develops the same failure mode.
     # kinds={"collapsed"} only, matching this function's own narrower scope (see its
-    # docstring) -- label_switching/untrained attribute flags are the inner loop's
+    # docstring). label_switching/untrained attribute flags are the inner loop's
     # concern (it checks all three), not a reason to trigger re-blocking here.
     attr_names = {a["name"] for a in best.attributes}
     collapsed_attr_cols = set(
@@ -213,7 +213,7 @@ def run_outer_loop(
     "blocking"/"attributes"/"linking", pipeline order regardless of how `steps` orders
     them) for `block_name`, once per outer round.
 
-    Skipping a stage means exactly that -- it doesn't run at all, so e.g. skipping
+    Skipping a stage means exactly that: it doesn't run at all, so e.g. skipping
     "attributes" leaves whatever's already persisted in attributes/generated/<block>/
     latest.json untouched and used as-is by "linking" if that's included. This is the
     tool for "just redo attribute selection against the existing block" (steps=
@@ -221,23 +221,23 @@ def run_outer_loop(
     (steps=("linking",)) without paying for a stage you don't want re-run.
 
     Every stage this run actually includes writes its artifacts into ONE shared
-    `run_dir` (data/artifacts/<block_name>/<run_id>/, see config.run_artifacts_dir) --
+    `run_dir` (data/artifacts/<block_name>/<run_id>/, see config.run_artifacts_dir),
     a fresh one per call by default, so each `run_outer_loop` invocation leaves behind
     its own timestamped, comparable-over-time record instead of overwriting the
     previous run's files. A SKIPPED stage's artifacts are instead COPIED FORWARD into
     this same `run_dir` from the most recent previous run (see
-    _copy_forward_skipped_stage) -- so a folder produced by steps=("linking",) still
+    _copy_forward_skipped_stage), so a folder produced by steps=("linking",) still
     looks like a complete run, with blocking/attributes artifacts included, just
     carried over rather than freshly produced. If no previous run has those artifacts
     to copy (first run ever for this block, or the previous run also skipped that
     stage), this raises FileNotFoundError rather than silently leaving `run_dir`
-    incomplete -- a run "reusing" attributes/blocking results that don't actually
-    exist anywhere is a real bug to surface immediately, not a gap to paper over.
+    incomplete: a run "reusing" attributes/blocking results that don't actually exist
+    anywhere is a real bug to surface immediately, not a gap to paper over.
 
     The re-blocking feedback loop (see this module's docstring) only makes sense when
     "blocking" is actually a step that can run again in response to a diagnosed
-    problem -- if "blocking" isn't in `steps`, or "linking" isn't (so there's nothing
-    to diagnose from), this runs a single outer round and stops regardless of what
+    problem. If "blocking" isn't in `steps`, or "linking" isn't (so there's nothing to
+    diagnose from), this runs a single outer round and stops regardless of what
     diagnose_blocking_problem would have said, logging a warning if it *would* have
     flagged something so that's not silently lost.
     """
@@ -279,7 +279,7 @@ def run_outer_loop(
             linking_rounds = []
 
         trigger = diagnose_blocking_problem(linking_rounds)
-        # select_best_round, not linking_rounds[-1] -- see its docstring; keeps what
+        # select_best_round, not linking_rounds[-1] (see its docstring): keeps what
         # this reports consistent with what run_linking_agent actually left as the
         # deliverable (final_matches_<block>.csv), not a possibly-regressed last round.
         best = select_best_round(linking_rounds) if linking_rounds else None
@@ -325,7 +325,7 @@ def run_outer_loop(
         log.warning("Outer round %d flagged a blocking problem for '%s': %s", round_idx, block_name, trigger)
         linking_feedback = trigger
 
-    # Grand total across every stage this run actually included -- the same client
+    # Grand total across every stage this run actually included. The same client
     # instance (see `client = client or get_llm_client()` above) is reused for
     # blocking/attributes/linking, so this accumulator already reflects the whole
     # outer-loop run's real API cost, not just one stage's.

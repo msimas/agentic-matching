@@ -7,8 +7,8 @@ def test_catalog_to_true_fndds_reverses_the_mapping():
 
 
 def test_catalog_to_true_fndds_groups_multiple_fndds_ids_under_one_catalog_id():
-    # Verified real data quirk on the beans holdout: one catalog_code labeled as the true
-    # partner for several different fdc_ids.
+    # Verified real data quirk on the beans holdout: one catalog_code is labeled as the
+    # true partner for several different fdc_ids.
     true_labels = {"f1": "o1", "f2": "o1", "f3": "o1"}
     assert _catalog_to_true_fndds(true_labels) == {"o1": {"f1", "f2", "f3"}}
 
@@ -25,8 +25,8 @@ def test_exact_match_counts_as_correct():
 
 
 def test_one_of_several_true_partners_counts_as_correct():
-    # catalog_id has multiple genuinely-true fdc_ids (see _catalog_to_true_fndds) -- landing on
-    # ANY of them is correct, not just whichever was sampled first.
+    # catalog_id has multiple genuinely true fdc_ids (see _catalog_to_true_fndds).
+    # Landing on any of them is correct, not just the one sampled first.
     predicted = {"o1": "f2"}
     true_partners = {"o1": {"f1", "f2", "f3"}}
     fndds_desc = {"f1": "a", "f2": "b", "f3": "c"}
@@ -35,8 +35,9 @@ def test_one_of_several_true_partners_counts_as_correct():
 
 
 def test_different_fndds_id_same_description_counts_as_correct():
-    # The exact bug this function exists to route around: two different fdc_ids, same
-    # product text -- exact-id scoring calls this wrong, category-level calls it right.
+    # This is the bug this function exists to route around: two different fdc_ids can
+    # share the same product text. Exact-id scoring calls this wrong. Category-level
+    # scoring calls it right.
     predicted = {"o1": "f_wrong_id"}
     true_partners = {"o1": {"f_true_id"}}
     fndds_desc = {"f_wrong_id": "BLACK BEANS", "f_true_id": "black beans"}  # case differs too
@@ -59,7 +60,7 @@ def test_genuinely_different_product_is_incorrect():
 def test_missing_description_neither_correct_nor_crashes():
     predicted = {"o1": "f_unknown"}
     true_partners = {"o1": {"f_true"}}
-    fndds_desc = {"f_true": "Black Beans"}  # f_unknown has no description on file
+    fndds_desc = {"f_true": "Black Beans"}  # f_unknown has no description on record
     result = _category_level_score(predicted, true_partners, fndds_desc)
     assert result["n_category_correct"] == 0
     assert result["category_precision"] == 0.0  # still counted in the denominator (n_pred)
@@ -70,7 +71,7 @@ def test_predicted_catalog_id_with_no_true_partners_is_skipped():
     true_partners = {"o1": {"f1"}}
     fndds_desc = {"f1": "Black Beans", "f2": "Black Beans"}
     result = _category_level_score(predicted, true_partners, fndds_desc)
-    # o_decoy has no gold partner to compare against -- excluded, not a false anything.
+    # o_decoy has no gold partner to compare against. It is excluded, not a false anything.
     assert result["n_category_correct"] == 1
     assert result["category_precision"] == 0.5  # 1 correct / 2 predicted total
 

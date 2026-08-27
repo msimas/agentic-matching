@@ -81,8 +81,8 @@ def test_top_n_caps_rows_keeping_highest_probability(tmp_path):
 
 
 def test_top_n_none_exports_every_row_regardless_of_threshold():
-    # No caller-side probability filtering required -- low-probability rows are still
-    # written (confidence conveyed by the column, not a cutoff on what gets exported).
+    # No caller-side probability filtering is required. Low-probability rows are still
+    # written. Confidence is conveyed by the column, not by a cutoff on what gets exported.
     import tempfile
     from pathlib import Path
 

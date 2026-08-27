@@ -2,8 +2,8 @@
 Foods from USDA FoodData Central, and unzip them.
 
 The download page (https://fdc.nal.usda.gov/download-datasets) lists both a "Latest
-Downloads" section and a "Historical Downloads" archive going back to 2019; filenames
-embed a release date that changes every few months, so we scrape the page for the
+Downloads" section and a "Historical Downloads" archive going back to 2019. Filenames
+embed a release date that changes every few months, so this scrapes the page for the
 current links rather than hardcoding them.
 """
 

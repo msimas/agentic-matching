@@ -8,9 +8,9 @@ from agentic_matching.attributes.revision import (
 
 
 class QueueClient:
-    """Returns each queued response in order, one per complete_json call -- lets a
-    test script exactly what the LLM says at each of the three (or more, with a
-    follow-up) calls a decomposed revision makes."""
+    """Returns each queued response in order, one per complete_json call. This lets
+    a test script exactly what the LLM says at each call a decomposed revision
+    makes: three calls normally, or more if there is a follow-up."""
 
     def __init__(self, responses):
         self._responses = list(responses)
@@ -45,11 +45,11 @@ def test_ask_with_followup_fulfills_and_reasks_once():
     response = ask_with_followup(client, "sys", "user", 0.1, ["bacon beans"], [])
     assert response == {"decisions": [{"name": "x", "action": "keep"}]}
     assert len(client.calls) == 2
-    assert "bacon" in client.calls[1]["user"]  # the answer got embedded in the follow-up prompt
+    assert "bacon" in client.calls[1]["user"]  # the answer is embedded in the follow-up prompt
 
 
 def test_ask_with_followup_never_loops_beyond_one_followup():
-    # Even if the second response is ALSO a need_more_info, we don't ask a third time.
+    # Even if the second response is ALSO need_more_info, this does not ask a third time.
     client = QueueClient(
         [
             {"status": "need_more_info", "requested": [{"kind": "term_frequency", "term": "x"}]},
@@ -82,13 +82,13 @@ def test_decide_keep_drop_defaults_unmentioned_to_keep():
     client = QueueClient([{"decisions": [{"name": "beans_bean_type", "action": "drop"}]}])
     decisions = decide_keep_drop(client, "beans", [ATTR_A, ATTR_B], None, None, None, 0.1, [], [])
     assert decisions["beans_bean_type"] == "drop"
-    assert decisions["beans_contains_meat"] == "keep"  # never mentioned -> conservative default
+    assert decisions["beans_contains_meat"] == "keep"  # never mentioned, so the default is conservative
 
 
 def test_decide_keep_drop_ignores_invalid_action_value():
     client = QueueClient([{"decisions": [{"name": "beans_bean_type", "action": "delete"}]}])
     decisions = decide_keep_drop(client, "beans", [ATTR_A], None, None, None, 0.1, [], [])
-    assert decisions["beans_bean_type"] == "keep"  # invalid action ignored, falls back to default
+    assert decisions["beans_bean_type"] == "keep"  # invalid action is ignored, falls back to default
 
 
 # -- identify_gap ---------------------------------------------------------------
@@ -151,7 +151,7 @@ def test_define_attributes_redefine_calls_llm_for_only_that_attribute():
     assert ATTR_A in result
     assert redefined in result
     assert len(client.calls) == 1
-    # to_define only mentions the attribute actually being redefined.
+    # to_define mentions only the attribute actually being redefined.
     assert "beans_contains_meat" in client.calls[0]["user"]
 
 
@@ -190,25 +190,25 @@ def test_define_attributes_malformed_definition_filtered_out():
     client = QueueClient([{"attributes": [malformed]}])
     decisions = {"beans_contains_meat": "redefine"}
     result = define_attributes(client, "beans", [ATTR_B], decisions, None, [], None, None, None, 0.1)
-    assert result == []  # empty keyword lists -> filter_valid_attributes drops it
+    assert result == []  # empty keyword lists mean filter_valid_attributes drops it
 
 
 def test_define_attributes_gap_concept_name_collides_with_kept_attribute_is_dropped():
-    # Verified real bug (beans, LLM_DEVICE=databricks): a gap concept's "new" attribute
-    # came back named identically to a kept attribute (near-duplicate content, nothing
-    # to do with the actual gap) and used to survive into the merged list unchecked,
-    # getting silently double-trained by splink.
+    # Verified real bug (beans, LLM_DEVICE=databricks): a gap concept's "new"
+    # attribute came back named identically to a kept attribute. It had
+    # near-duplicate content, unrelated to the actual gap. It used to survive into
+    # the merged list unchecked, getting silently double-trained by splink.
     collision = {"name": "beans_contains_meat", "kind": "boolean", "description": "near-duplicate", "fndds_keywords": ["pork"], "catalog_keywords": ["pork"]}
     client = QueueClient([{"attributes": [collision]}])
     decisions = {"beans_bean_type": "keep", "beans_contains_meat": "keep"}
     result = define_attributes(client, "beans", [ATTR_A, ATTR_B], decisions, "specific bean type", [], None, None, None, 0.1)
-    # The kept original survives; the colliding "new" definition is dropped, not duplicated.
+    # The kept original survives. The colliding "new" definition is dropped, not duplicated.
     assert result == [ATTR_A, ATTR_B]
 
 
 def test_define_attributes_gap_concept_can_reuse_a_redefined_names_attribute():
-    # A redefinition is allowed to keep its own name -- only a collision with a KEPT
-    # (unrelated) attribute is the bug being guarded against.
+    # A redefinition is allowed to keep its own name. Only a collision with a KEPT,
+    # unrelated attribute is the bug being guarded against.
     redefined = {"name": "beans_contains_meat", "kind": "boolean", "description": "meat v2", "fndds_keywords": ["pork", "bacon"], "catalog_keywords": ["pork", "bacon"]}
     client = QueueClient([{"attributes": [redefined]}])
     decisions = {"beans_bean_type": "keep", "beans_contains_meat": "redefine"}
@@ -232,7 +232,7 @@ def test_define_attributes_passes_existing_names_to_prompt():
     client = QueueClient([{"attributes": [new_attr]}])
     decisions = {"beans_bean_type": "keep"}
     define_attributes(client, "beans", [ATTR_A, ATTR_B], decisions, "contains molasses", [], None, None, None, 0.1)
-    assert "beans_contains_meat" in client.calls[0]["user"]  # existing_attribute_names made it into the prompt
+    assert "beans_contains_meat" in client.calls[0]["user"]  # existing_attribute_names reached the prompt
 
 
 # -- revise_attributes (full orchestration) ------------------------------------------

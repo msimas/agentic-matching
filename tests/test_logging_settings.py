@@ -4,8 +4,8 @@ from agentic_matching.config import LoggingSettings, configure_logging
 
 
 def _settings(**kwargs) -> LoggingSettings:
-    """See test_llm_server.py's identical helper for why `_env_file=None` -- isolates
-    these tests from whatever the real project .env currently has LOG_LEVEL set to."""
+    """`_env_file=None` isolates these tests from the real .env file's LOG_LEVEL
+    setting. See test_llm_server.py's identical helper for details."""
     return LoggingSettings(_env_file=None, **kwargs)
 
 
@@ -14,18 +14,18 @@ def test_default_is_info():
 
 
 def test_env_file_is_actually_read():
-    # The real bug this class fixed: a plain os.environ.get("LOG_LEVEL") silently
-    # ignores .env unless the shell also happens to export it. LoggingSettings is a
-    # pydantic BaseSettings with env_file=".env", same mechanism LLMSettings/
-    # AgentLoopSettings already use -- verified here via an explicit override (a real
-    # .env-file read is exercised implicitly by every other test that constructs
-    # LoggingSettings() with the project .env in place, e.g. configure_logging() itself).
+    # Real bug this class fixed: a plain os.environ.get("LOG_LEVEL") silently
+    # ignores .env unless the shell also exports it. LoggingSettings is a pydantic
+    # BaseSettings with env_file=".env", the same mechanism LLMSettings and
+    # AgentLoopSettings use. This test checks that with an explicit override. Every
+    # other test that constructs LoggingSettings() with the project .env in place
+    # (for example configure_logging()) exercises a real .env-file read too.
     assert _settings(log_level="DEBUG").log_level == "DEBUG"
 
 
 def test_configure_logging_maps_debug_to_root_logger():
-    # Directly exercise configure_logging()'s level-mapping logic via a monkeypatched
-    # settings object rather than reaching into the real .env.
+    # This test checks configure_logging()'s level-mapping logic directly. It uses a
+    # monkeypatched settings object instead of the real .env.
     import agentic_matching.config as config_module
 
     original = config_module.logging_settings
@@ -35,7 +35,7 @@ def test_configure_logging_maps_debug_to_root_logger():
         assert logging.getLogger().level == logging.DEBUG
     finally:
         config_module.logging_settings = original
-        configure_logging()  # restore real level so later tests aren't affected
+        configure_logging()  # restore the real level so later tests are not affected
 
 
 def test_configure_logging_falls_back_to_info_for_unknown_level():

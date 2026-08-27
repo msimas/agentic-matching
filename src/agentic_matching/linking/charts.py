@@ -1,19 +1,21 @@
-"""Splink's built-in Altair charts, for visually evaluating a block's trained linkage
-model -- saved as standalone HTML files under the block's most recent run directory
-(data/artifacts/<block>/<run_id>/, see config.latest_run_dir) so they can be opened
-directly in a browser (no notebook needed), sitting alongside that run's own
+"""Splink's built-in Altair charts, for visually evaluating a block's trained
+linkage model.
+
+Saved as standalone HTML files under the block's most recent run directory
+(data/artifacts/<block>/<run_id>/, see config.latest_run_dir), so they can be opened
+directly in a browser with no notebook needed, sitting alongside that run's own
 blocking/attributes/linking artifacts rather than in a separate flat location.
 
-Retrains the model fresh each call (same as every other consumer of a trained linker in
-this codebase -- see linking/evaluate.py, linking/degeneracy_check.py -- nothing
-persists a trained splink model to disk), except with
-`retain_intermediate_calculation_columns=True`, which the waterfall chart specifically
-requires and which linking/splink_model.py's production path otherwise turns off (see
-its docstring) to bound memory. This is safe here: it was the *combination* of that flag
-with the unbounded EM blocking pairs that exhausted memory, and that's fixed
-independently in `splink_model.train()`; retaining the columns alone, at this project's
-bounded block sizes, costs a few hundred MB to a couple GB, not tens of GB (verified:
-~3.3GB peak for yogurt's ~660K candidate pairs).
+Retrains the model fresh each call, same as every other consumer of a trained linker
+in this codebase (see linking/evaluate.py, linking/degeneracy_check.py). Nothing
+persists a trained splink model to disk. The exception is
+`retain_intermediate_calculation_columns=True`, which the waterfall chart requires and
+which linking/splink_model.py's production path otherwise turns off (see its
+docstring) to bound memory. That is safe here: it was the combination of that flag
+with the unbounded EM blocking pairs that exhausted memory, and that is fixed
+independently in `splink_model.train()`. Retaining the columns alone, at this
+project's bounded block sizes, costs a few hundred MB to a couple GB, not tens of GB
+(verified: ~3.3GB peak for yogurt's ~660K candidate pairs).
 """
 
 from __future__ import annotations
@@ -37,15 +39,15 @@ SelectionMode = Literal["stratified", "top", "bottom", "borderline"]
 
 
 def _default_chart_path(block_name: str, chart_kind: str) -> Path:
-    """Where a chart lands when the caller doesn't pass an explicit `out_path` -- the
-    block's most recent run directory (see config.latest_run_dir), not a new one:
-    generating a chart isn't itself a pipeline run, it's a follow-up visualization of
-    a run that already happened, so it belongs alongside that run's own artifacts, not
-    off starting a fresh timestamped directory of its own.
+    """Return where a chart lands when the caller does not pass an explicit
+    `out_path`: the block's most recent run directory (see config.latest_run_dir),
+    not a new one. Generating a chart is not itself a pipeline run; it is a follow-up
+    visualization of a run that already happened, so it belongs alongside that run's
+    own artifacts, not in a fresh timestamped directory of its own.
 
-    Raises FileNotFoundError, not a silent fallback to some flat/default location, if
-    the block has no run directory yet -- run the pipeline (e.g.
-    scripts/09_run_outer_loop.py) at least once first; a chart with nowhere real to
+    Raises FileNotFoundError, not a silent fallback to a flat/default location, if
+    the block has no run directory yet. Run the pipeline (e.g.
+    scripts/09_run_outer_loop.py) at least once first. A chart with nowhere real to
     live is a sign of that, not something to paper over with a made-up path."""
     run_dir = latest_run_dir(block_name)
     if run_dir is None:
@@ -59,34 +61,36 @@ def _default_chart_path(block_name: str, chart_kind: str) -> Path:
 
 
 class ChartGenerationError(RuntimeError):
-    """Splink's own chart-rendering code isn't resilient to a degenerate/tiny-block
-    trained model (see where this is raised, below, for the two concrete bugs this was
-    written for) -- raised in place of the raw upstream traceback so the failure is
-    diagnosable (which flag, which block) instead of a bare ZeroDivisionError/TypeError
-    several stack frames deep in splink/duckdb internals."""
+    """Splink's own chart-rendering code is not resilient to a degenerate or
+    tiny-block trained model. See where this is raised, below, for the two concrete
+    bugs it was written for. Raised in place of the raw upstream traceback, so the
+    failure is diagnosable (which flag, which block), instead of a bare
+    ZeroDivisionError or TypeError several stack frames deep in splink/duckdb
+    internals."""
 
 
 # Splink's own chart-rendering code takes 1/probability_two_random_records_match and
-# log()s it directly (see _run_splink_chart_call's docstring) -- a trained value of
-# exactly 0.0 (a real possibility on a tiny/sparse block, verified against this
-# project's "breaded_vegetables" block) crashes those charts outright. This floor is a
-# chart-rendering-only workaround, applied *after* computing degeneracy_flags below (so
-# the real degenerate value -- not this nudged one -- is what gets reported/flagged in
-# linking_<block>_round*.json); it doesn't change the actual trained model or any
-# non-chart evaluation, only lets the charts render instead of crashing.
+# log()s it directly (see _run_splink_chart_call's docstring). A trained value of
+# exactly 0.0, a real possibility on a tiny/sparse block, verified on this project's
+# "breaded_vegetables" block, crashes those charts outright. This floor is a
+# chart-rendering-only workaround, applied after computing degeneracy_flags below, so
+# the real degenerate value, not this nudged one, is what gets reported in
+# linking_<block>_round*.json. It does not change the actual trained model or any
+# non-chart evaluation; it only lets the charts render instead of crashing.
 _MIN_PROBABILITY_TWO_RANDOM_RECORDS_MATCH = 1e-8
 
-# Splink's histogram chart bins match weights via DuckDB SQL; on a small/sparse block
-# (few distinct values to bin) DuckDB can return those bin edges as its DECIMAL type
-# rather than DOUBLE, which pandas then carries through as Python Decimal objects --
-# and Decimal isn't JSON-serializable, so Altair's own `.save()` crashes trying to
-# inline the chart's data into the HTML. Verified independent of (not downstream of) the
-# probability_two_random_records_match=0.0 bug above: reproduced with a fully-trained,
-# non-degenerate model (p2r=0.083) on this project's "breaded_vegetables" block once its
-# attribute set grew a categorical attribute (vegetable_type) with several small
-# categories. Altair's own `.save()` accepts a `json_kwds` passthrough to the stdlib
-# `json.dumps` call that actually raises, so converting Decimal -> float there is a
-# targeted fix for exactly this, not a broad monkeypatch of json serialization.
+# Splink's histogram chart bins match weights via DuckDB SQL. On a small/sparse
+# block, with few distinct values to bin, DuckDB can return those bin edges as its
+# DECIMAL type rather than DOUBLE, which pandas then carries through as Python
+# Decimal objects. Decimal is not JSON-serializable, so Altair's own `.save()`
+# crashes trying to inline the chart's data into the HTML. Verified independent of,
+# not downstream of, the probability_two_random_records_match=0.0 bug above:
+# reproduced with a fully-trained, non-degenerate model (p2r=0.083) on this project's
+# "breaded_vegetables" block once its attribute set grew a categorical attribute
+# (vegetable_type) with several small categories. Altair's `.save()` accepts a
+# `json_kwds` passthrough to the stdlib `json.dumps` call that raises, so converting
+# Decimal to float there is a targeted fix for this, not a broad monkeypatch of json
+# serialization.
 def _json_default(o: Any) -> Any:
     if isinstance(o, Decimal):
         return float(o)
@@ -124,13 +128,16 @@ def _build_trained_linker(block_name: str) -> tuple[Linker, list[dict[str, Any]]
 def _run_splink_chart_call(fn, block_name: str, chart_kind: str, degeneracy_flags: list[dict[str, Any]]):
     """Call a splink chart-generation function, converting any failure into a
     ChartGenerationError that names the block/chart and surfaces this round's
-    degeneracy flags (the most common real cause -- e.g. a `probability_two_random_
-    records_match` that trained to exactly 0.0 makes splink's own match_weights_chart
-    divide by zero internally -- both this and the histogram's Decimal-serialization
-    bug, once common on this project's own "breaded_vegetables" block, are worked
-    around above/via _SAVE_KWARGS now, but this wrapper stays as a safety net for
-    whatever's left/any other splink chart bug this project hasn't hit yet). Not every
-    failure will be degeneracy-caused, so the flags are informational context, not a
+    degeneracy flags.
+
+    Degeneracy is the most common real cause. For example, a
+    `probability_two_random_records_match` trained to exactly 0.0 makes splink's own
+    match_weights_chart divide by zero internally. That bug and the histogram's
+    Decimal-serialization bug, both once common on this project's
+    "breaded_vegetables" block, are now worked around above via
+    _MIN_PROBABILITY_TWO_RANDOM_RECORDS_MATCH and _SAVE_KWARGS. This wrapper stays as
+    a safety net for any other splink chart bug this project has not hit yet. Not
+    every failure is degeneracy-caused, so the flags are informational context, not a
     diagnosis."""
     try:
         return fn()
@@ -151,12 +158,13 @@ def _run_splink_chart_call(fn, block_name: str, chart_kind: str, degeneracy_flag
 
 
 def select_records(predictions: pd.DataFrame, n: int, mode: SelectionMode = "stratified") -> list[dict[str, Any]]:
-    """Pick `n` predicted pairs to show in a waterfall chart. "top"/"bottom" show the
-    most/least confident matches; "borderline" shows pairs nearest match_probability
-    0.5 (the most informative for tuning); "stratified" (default) spreads the
-    selection evenly across the whole score range so a chart shows a representative mix
-    of clear matches, clear non-matches, and everything in between, rather than n
-    near-identical high-confidence pairs."""
+    """Pick `n` predicted pairs to show in a waterfall chart.
+
+    "top"/"bottom" show the most/least confident matches. "borderline" shows pairs
+    nearest match_probability 0.5, the most informative for tuning. "stratified"
+    (default) spreads the selection evenly across the whole score range, so a chart
+    shows a representative mix of clear matches, clear non-matches, and everything in
+    between, rather than n near-identical high-confidence pairs."""
     if predictions.empty or n <= 0:
         return []
     df = predictions.sort_values("match_probability", ascending=False).reset_index(drop=True)
@@ -192,9 +200,9 @@ def waterfall_chart(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _create_and_save() -> None:
-        # Altair charts serialize their data lazily -- .save() is where a bad value
-        # (e.g. the Decimal-type bug below) actually raises, not chart construction, so
-        # both steps need to be inside the same wrapped call to be caught as one.
+        # Altair charts serialize their data lazily. .save() is where a bad value
+        # (e.g. the Decimal-type bug above) actually raises, not chart construction,
+        # so both steps must be inside the same wrapped call to be caught as one.
         linker.visualisations.waterfall_chart(records, filter_nulls=False).save(str(out_path), **_SAVE_KWARGS)
 
     _run_splink_chart_call(_create_and_save, block_name, "waterfall", degeneracy_flags)
@@ -203,9 +211,9 @@ def waterfall_chart(
 
 
 def match_weights_chart(block_name: str, out_path: Path | None = None) -> Path:
-    """Save the per-comparison-level match weights chart (the model's learned
-    'strength of evidence' for each comparison level) -- doesn't need predictions,
-    just the trained model."""
+    """Save the per-comparison-level match weights chart: the model's learned
+    strength of evidence for each comparison level. Needs only the trained model, not
+    predictions."""
     linker, degeneracy_flags = _build_trained_linker(block_name)
     out_path = out_path or _default_chart_path(block_name, "match_weights")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,9 +244,9 @@ def match_weights_histogram(block_name: str, threshold: float = 0.0, out_path: P
 def comparison_viewer_dashboard(
     block_name: str, threshold: float = 0.0, num_example_rows: int = 3, out_path: Path | None = None
 ) -> Path:
-    """Save splink's interactive comparison-viewer dashboard (browse predicted pairs
-    grouped by comparison-vector pattern) -- the most thorough of these for manual SME
-    review, at the cost of a larger HTML file."""
+    """Save splink's interactive comparison-viewer dashboard: browse predicted pairs
+    grouped by comparison-vector pattern. The most thorough of these charts for
+    manual SME review, at the cost of a larger HTML file."""
     linker, degeneracy_flags = _build_trained_linker(block_name)
     df_predict = linker.inference.predict(threshold_match_probability=threshold)
     out_path = out_path or _default_chart_path(block_name, "dashboard")

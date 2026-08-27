@@ -6,8 +6,9 @@ def test_round_zero_with_no_prior_state_uses_exploration_temperature():
 
 
 def test_round_zero_with_prior_state_uses_default_temperature():
-    # A seeded round 0 (e.g. yogurt's SEED_ATTRIBUTES, or a blocking seed_rules.json
-    # entry) is a revision of existing domain knowledge, not a from-scratch proposal.
+    # A seeded round 0 (for example yogurt's SEED_ATTRIBUTES, or a blocking
+    # seed_rules.json entry) revises existing domain knowledge. It is not a
+    # from-scratch proposal.
     assert round_temperature(0, has_prior_state=True) == llm_settings.temperature
 
 

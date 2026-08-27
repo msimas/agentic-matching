@@ -20,8 +20,9 @@ def test_well_formed_categorical_passes():
 
 
 def test_boolean_missing_fndds_keywords_field_entirely_flagged():
-    # The real bug: an LLM revision response omitted fndds_keywords/catalog_keywords
-    # entirely (not even an empty list) for an otherwise-familiar attribute.
+    # The real bug: an LLM revision response omitted fndds_keywords and
+    # catalog_keywords entirely, not even as an empty list, for an
+    # otherwise-familiar attribute.
     attr = {"name": "contains_meat", "kind": "boolean", "description": "..."}
     reason = validate_attribute(attr)
     assert reason is not None

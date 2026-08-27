@@ -4,7 +4,7 @@ Each of the four dataset zips extracts its own copy of shared reference tables
 (food.csv, nutrient.csv, food_attribute_type.csv, measure_unit.csv, ...) alongside its
 dataset-specific table (branded_food.csv, survey_fndds_food.csv, sr_legacy_food.csv,
 foundation_food.csv). This step converts 1:1, preserving dataset origin as a
-subdirectory; deduplicating/unioning the shared reference tables across datasets is
+subdirectory. Deduplicating and unioning the shared reference tables across datasets is
 build_fdc_db.py's job, not this one.
 """
 
@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 
 def _find_dataset_dir(slug: str) -> Path:
-    """Each raw/fdc/<slug>/ contains one nested dir (the unzipped release folder)."""
+    """Each raw/fdc/<slug>/ contains one nested directory: the unzipped release folder."""
     base = RAW_FDC_DIR / slug
     nested = [p for p in base.iterdir() if p.is_dir()] if base.exists() else []
     if len(nested) == 1:
@@ -48,9 +48,9 @@ def convert_dataset(slug: str, con: duckdb.DuckDBPyConnection, force: bool = Fal
             continue
         log.info("Converting %s -> %s", csv_path, out_path)
         # all_varchar avoids duckdb mis-typing sparse/inconsistent columns (common in
-        # these CSVs, e.g. numeric-looking id columns with occasional blanks); downstream
-        # consumers cast what they need. Paths are local, code-controlled (not user
-        # input), so safe to inline after escaping single quotes.
+        # these CSVs, e.g. numeric-looking id columns with occasional blanks).
+        # Downstream consumers cast what they need. Paths are local, code-controlled
+        # (not user input), so it's safe to inline them after escaping single quotes.
         csv_sql = str(csv_path).replace("'", "''")
         out_sql = str(out_path).replace("'", "''")
         con.execute(

@@ -1,17 +1,18 @@
-"""Bounded (N=3 by default) agentic loop for the linking stage: train -> score ->
-LLM revises the attribute set -> retrain, stopping early once the (proxy) F1 against
-the calibration holdout stabilizes or no further revision is proposed. Each round's
-predictions summary, degeneracy flags, and holdout evaluation are logged to
-<run_dir>/linking_round<N>.json for SME review, and the full set of predicted pairs
-(not just the JSON's top/bottom-N examples) is written to <run_dir>/matches_round<N>.csv
-for direct inspection -- <run_dir> is data/artifacts/<block>/<run_id>/, see config.py's
-run_artifacts_dir/new_run_id.
+"""Bounded agentic loop (N=3 rounds by default) for the linking stage.
 
-<run_dir>/final_matches.csv (no round number -- overwritten each round, so it always
-reflects THIS run's latest state, same pattern attributes/generated/<block>/latest.json
-uses across runs) is the actual deliverable: one best FNDDS record per
-OFF/commercial-product record (see evaluate.best_match_per_catalog), not every candidate
-pair.
+Each round: train, score, have the LLM revise the attribute set, retrain. It stops
+early once the proxy F1 against the calibration holdout stabilizes, or no further
+revision is proposed. Each round's predictions summary, degeneracy flags, and holdout
+evaluation are logged to <run_dir>/linking_round<N>.json for SME review. The full set
+of predicted pairs, not just the JSON's top/bottom-N examples, is written to
+<run_dir>/matches_round<N>.csv for direct inspection. <run_dir> is
+data/artifacts/<block>/<run_id>/, see config.py's run_artifacts_dir/new_run_id.
+
+<run_dir>/final_matches.csv has no round number: it is overwritten each round, so it
+always reflects this run's latest state, the same pattern
+attributes/generated/<block>/latest.json uses across runs. It is the actual
+deliverable: one best FNDDS record per catalog/commercial-product record (see
+evaluate.best_match_per_catalog), not every candidate pair.
 """
 
 from __future__ import annotations
@@ -64,22 +65,22 @@ class LinkingRound:
     attribute_discriminative_power: list[dict[str, Any]]
     holdout_error_examples: dict[str, list[dict[str, Any]]]
     plausibility: dict[str, Any]
-    # Raw candidate-pair count at threshold=0.0, *before* the 0.5 "confident match"
-    # filter `plausibility` is computed from -- outer_loop.diagnose_blocking_problem
-    # uses this specifically (not plausibility["n_pairs"]) because a low confident-match
-    # count can be an attribute-quality problem the inner revision loop already handles,
-    # while a low *raw* candidate count means the blocking rule itself left the model
-    # with too little to work with regardless of attributes.
+    # Raw candidate-pair count at threshold=0.0, before the 0.5 "confident match"
+    # filter `plausibility` is computed from. outer_loop.diagnose_blocking_problem
+    # uses this specifically, not plausibility["n_pairs"], because a low
+    # confident-match count can be an attribute-quality problem the inner revision
+    # loop already handles, while a low raw candidate count means the blocking rule
+    # itself left the model with too little to work with, regardless of attributes.
     n_candidate_pairs: int
     n_final_matches: int
     rationale: str
     matches_csv: str
     final_matches_csv: str
-    # Attribute names proactively dropped *before* this round's training because their
+    # Attribute names proactively dropped before this round's training, because their
     # own comparison was degenerate (collapsed/label_switching/untrained) in a prior
-    # same-round attempt -- see degenerate_attribute_columns and the retrain loop in
-    # run_linking_agent. Empty for a round that never needed this. Kept on the record
-    # (not just logged) so it's visible in the artifact JSON without needing to grep logs.
+    # same-round attempt. See degenerate_attribute_columns and the retrain loop in
+    # run_linking_agent. Empty for a round that never needed this. Kept on the record,
+    # not just logged, so it is visible in the artifact JSON without grepping logs.
     dropped_attributes: list[str] = field(default_factory=list)
 
 
@@ -88,20 +89,23 @@ def _choose_attributes_to_drop(
     attrs: list[dict[str, Any]],
     discriminative_power: list[dict[str, Any]],
 ) -> tuple[list[str], str | None]:
-    """Which of `degenerate`'s attribute names to actually drop, and (if triggered) the
-    name of the one deliberately spared. Returns (to_drop, kept_name) -- kept_name is
-    None on the normal path (some but not all of `attrs` flagged; drop all of them).
+    """Return which of `degenerate`'s attribute names to actually drop, and, if
+    triggered, the name of the one deliberately spared.
 
-    Guards against emptying `attrs` to zero in one pass: if EVERY attribute still
-    standing got flagged degenerate together, dropping all of them would hand the next
-    retrain zero comparisons, which splink_model.build_comparisons correctly refuses
-    (ValueError) -- see the call site in run_linking_agent for the full verified case
-    (breaded_vegetables, two categorical attributes both flagged label_switching at
-    once from EM-blocking-pool instability on a tiny block, neither one actually bad on
-    its own). When that happens, keep whichever flagged attribute has the best true/
-    decoy discriminative-power gap (agreement_rate_true_pairs - agreement_rate_decoy_pairs)
-    instead -- it also gets to retrain via splink_model.train's safer single-attribute
-    path (a plain search-text-prefix EM block, not self-blocked)."""
+    Returns (to_drop, kept_name). kept_name is None on the normal path, where some but
+    not all of `attrs` are flagged, so all flagged ones are dropped.
+
+    Guards against emptying `attrs` to zero in one pass. If every remaining attribute
+    got flagged degenerate together, dropping all of them would hand the next retrain
+    zero comparisons, which splink_model.build_comparisons correctly refuses with a
+    ValueError. See the call site in run_linking_agent for the verified case:
+    breaded_vegetables, where two categorical attributes both got flagged
+    label_switching at once from EM-blocking-pool instability on a tiny block, neither
+    actually bad on its own. When this happens, keep whichever flagged attribute has
+    the best true/decoy discriminative-power gap
+    (agreement_rate_true_pairs - agreement_rate_decoy_pairs) instead. That attribute
+    also gets to retrain via splink_model.train's safer single-attribute path, a plain
+    search-text-prefix EM block, not self-blocked."""
     if not degenerate or len(degenerate) < len(attrs):
         return degenerate, None
     power_by_name = {
@@ -121,23 +125,22 @@ def _stabilized(prev_f1: float | None, cur_f1: float | None) -> bool:
 def _derived_evaluation_signals(
     cur_f1: float | None, max_achievable_f1: float | None, best_round_f1: float | None
 ) -> dict[str, Any]:
-    """Precomputes the two arithmetic judgments the keep/drop prompt used to leave to
-    the LLM -- "is f1 closing the gap toward max_achievable_f1" and "am I below
-    best_round_so_far" -- as plain values instead of raw numbers to compare itself.
-    Correct division/subtraction every time is not what an LLM call should be spending
-    its reasoning budget on; the actual judgment (what to DO about a low percentage or
-    a regression) still belongs to it.
+    """Precompute two arithmetic judgments as plain values, instead of leaving the LLM
+    to compare raw numbers itself: "is f1 closing the gap toward max_achievable_f1"
+    and "am I below best_round_so_far". Correct division and subtraction is not what
+    an LLM call should spend its reasoning budget on; the actual judgment, what to do
+    about a low percentage or a regression, still belongs to it.
 
-    "f1_pct_of_ceiling": cur_f1 as a percentage of max_achievable_f1 (0-100, rounded to
-    the nearest integer -- percentage points are legible without decimals here).
-    Omitted (key absent) when either input is missing, or when max_achievable_f1 is 0
-    (a holdout sample with zero resolvable true OFF items -- see _resolvable_ceiling --
-    makes any percentage meaningless, not just a div-by-zero to dodge).
+    "f1_pct_of_ceiling": cur_f1 as a percentage of max_achievable_f1 (0-100, rounded
+    to the nearest integer; percentage points are legible without decimals here).
+    Omitted when either input is missing, or when max_achievable_f1 is 0. A holdout
+    sample with zero resolvable true catalog items (see _resolvable_ceiling) makes any
+    percentage meaningless, not just a division to dodge.
 
-    "regressed_from_best_round": {"f1_delta": cur_f1 - best_round_f1}, always <= 0 when
-    present, since the caller only supplies best_round_f1 when the current round isn't
-    already the best one (see run_linking_agent's best_round_so_far). Omitted when
-    best_round_f1 isn't given."""
+    "regressed_from_best_round": {"f1_delta": cur_f1 - best_round_f1}, always <= 0
+    when present, since the caller only supplies best_round_f1 when the current round
+    is not already the best one (see run_linking_agent's best_round_so_far). Omitted
+    when best_round_f1 is not given."""
     signals: dict[str, Any] = {}
     if cur_f1 is not None and max_achievable_f1:
         signals["f1_pct_of_ceiling"] = round(cur_f1 / max_achievable_f1 * 100)
@@ -147,22 +150,23 @@ def _derived_evaluation_signals(
 
 
 def select_best_round(rounds: list[LinkingRound]) -> LinkingRound:
-    """Pick which round's results are the actual final deliverable -- NOT just the
-    last round, since a later revision can regress. Verified real case (yogurt,
-    LLM_DEVICE=ollama, qwen3:8b): round 3 reached holdout f1=0.048 with 55,516 real
-    confident matches; round 4's revision collapsed real-world matching to ZERO
-    confident matches (out of 296K candidates) while its holdout f1 (0.024) merely
-    looked "back to round 0's baseline," not obviously catastrophic -- the
-    calibration-holdout f1 metric alone does not reliably catch this class of
-    regression, only `plausibility` (the actual target-domain prediction count) does.
-    Public (not `_`-prefixed) since outer_loop.py needs the exact same selection, not
-    a re-implementation of it, to keep what it reports consistent with what
-    run_linking_agent actually leaves on disk as the deliverable.
+    """Pick which round's results are the actual final deliverable.
 
-    Scored as (not collapsed, no degeneracy flags, holdout f1) in that priority order:
-    a round with zero confident real-world matches is disqualified outright regardless
-    of how good its calibration-proxy f1 looks; among rounds that aren't collapsed,
-    prefer no degeneracy flags, then the highest f1.
+    Not just the last round: a later revision can regress. Verified case (yogurt
+    block): round 3 reached holdout f1=0.048 with 55,516 real confident matches;
+    round 4's revision collapsed real-world matching to zero confident matches, out
+    of 296K candidates, while its holdout f1 (0.024) merely looked "back to round 0's
+    baseline", not obviously catastrophic. The calibration-holdout f1 metric alone
+    does not reliably catch this class of regression; only `plausibility` (the actual
+    target-domain prediction count) does. This function is public, not
+    `_`-prefixed, because outer_loop.py needs the exact same selection, not a
+    re-implementation of it, to keep what it reports consistent with what
+    run_linking_agent leaves on disk as the deliverable.
+
+    Scored as (not collapsed, no degeneracy flags, holdout f1), in that priority
+    order. A round with zero confident real-world matches is disqualified outright,
+    regardless of how good its calibration-proxy f1 looks. Among rounds that are not
+    collapsed, prefer no degeneracy flags, then the highest f1.
     """
 
     def _score(r: LinkingRound) -> tuple[bool, bool, float]:
@@ -176,31 +180,32 @@ def select_best_round(rounds: list[LinkingRound]) -> LinkingRound:
 def _train_and_evaluate_round(
     block_name: str, round_idx: int, attrs: list[dict[str, Any]], run_dir: Path
 ) -> tuple[LinkingRound, list[dict[str, Any]], Any, Any]:
-    """Train + evaluate one round with the given attribute set, writing this round's
-    matches CSV / final_matches CSV as a side effect. Returns the round record, the
-    attribute set actually used (build_linker may drop attributes that turned out
-    unobservable on one side -- see splink_model._drop_unobservable_attrs), and the
-    prepared fndds/off frames (needed by the caller's correlation check on the way to
-    building the next round's revision prompt).
+    """Train and evaluate one round with the given attribute set, writing this
+    round's matches CSV and final_matches CSV as a side effect.
+
+    Returns the round record, the attribute set actually used (build_linker may drop
+    attributes that turned out unobservable on one side -- see
+    splink_model._drop_unobservable_attrs), and the prepared fndds/off frames, needed
+    by the caller's correlation check when building the next round's revision prompt.
 
     Called more than once for the same `round_idx` when run_linking_agent's retrain
-    loop (see its docstring) proactively drops a degenerate attribute -- each call
+    loop (see its docstring) proactively drops a degenerate attribute. Each call
     fully overwrites that round's matches/final_matches CSVs with the latest retrain,
-    so what's on disk always reflects the attribute set that was actually kept, never
-    a stale attempt that included an attribute since dropped.
+    so what is on disk always reflects the attribute set actually kept, never a stale
+    attempt that included an attribute since dropped.
     """
     log.info("=== linking round %d for block '%s': training ===", round_idx, block_name)
-    # build_linker may drop attributes that turned out unobservable on one side --
-    # reassign `attrs` to what it actually returns so every downstream use this round
-    # (train, holdout scoring, CSV export, the artifact, next round's LLM prompt) stays
-    # consistent with what the trained linker's settings actually contain.
+    # build_linker may drop attributes that turned out unobservable on one side.
+    # Reassign `attrs` to what it actually returns, so every downstream use this
+    # round (train, holdout scoring, CSV export, the artifact, next round's LLM
+    # prompt) stays consistent with what the trained linker's settings contain.
     linker, fndds_df, catalog_df, attrs = splink_model.build_linker(block_name, attrs)
-    # Concise, always-INFO summary of what this round is actually training with --
-    # distinct from the full prompt/response dump at DEBUG (see llm/client.py) and from
-    # _write_artifact's full-fidelity JSON below: this is the one line to scan when
-    # skimming a run's log to see how the attribute set evolved round over round
-    # without opening every artifact file. Reflects what build_linker actually kept,
-    # not just what was proposed, so it's never misleading about what got trained.
+    # Concise, always-INFO summary of what this round is actually training with,
+    # distinct from the full prompt/response dump at DEBUG (see llm/client.py) and
+    # from _write_artifact's full-fidelity JSON below. This is the one line to scan
+    # when skimming a run's log to see how the attribute set evolved round over
+    # round, without opening every artifact file. Reflects what build_linker
+    # actually kept, not just what was proposed.
     log.info(
         "block '%s' round %d selected linking attributes: %s",
         block_name,
@@ -211,21 +216,21 @@ def _train_and_evaluate_round(
 
     raw_trained_settings = export_trained_settings(linker)
     # Pure value-agreement comparison against the same calibration holdout, not a
-    # model prediction -- cheap enough to compute every round regardless of block
-    # size (see its docstring for why this is a different, complementary signal to
-    # both holdout_eval's aggregate f1 and correlation_flags below). Computed here,
-    # before the nutrition-prior blend below, because apply_nutrition_priors needs
-    # each attribute's n_true_pairs to weight how much its EM estimate vs. the domain
+    # model prediction. Cheap enough to compute every round regardless of block size
+    # (see its docstring for why this is a different, complementary signal to both
+    # holdout_eval's aggregate f1 and correlation_flags below). Computed here, before
+    # the nutrition-prior blend below, because apply_nutrition_priors needs each
+    # attribute's n_true_pairs to weight how much its EM estimate vs. the domain
     # prior gets trusted -- see nutrition_priors.py's docstring.
     discriminative_power = attribute_discriminative_power(block_name, attrs)
     # A nutrition-significant attribute (meat/dairy/egg/sugar/molasses -- see
     # nutrition_priors.py) has its EM-trained m/u blended toward a domain prior
-    # rather than trusted as-is. Every other comparison passes through unchanged --
-    # there's no longer a `description` comparison to separately damp (see
+    # rather than trusted as-is. Every other comparison passes through unchanged;
+    # there is no longer a `description` comparison to separately damp (see
     # splink_model.build_comparisons' docstring for why it was removed entirely
-    # rather than kept-but-suppressed). This produces a NEW settings dict each step --
-    # rebuild the linker from the final one so every downstream prediction/degeneracy
-    # check reflects the actual, adjusted weights, not EM's untouched estimate.
+    # rather than kept-but-suppressed). This produces a new settings dict each step,
+    # so rebuild the linker from the final one, so every downstream prediction and
+    # degeneracy check reflects the actual, adjusted weights, not EM's raw estimate.
     trained_settings = apply_nutrition_priors(raw_trained_settings, attrs, discriminative_power)
     if trained_settings != raw_trained_settings:
         linker = splink_model.linker_from_settings(fndds_df, catalog_df, trained_settings)
@@ -236,19 +241,19 @@ def _train_and_evaluate_round(
     plausibility = plausibility_report(predictions)
     holdout_eval = score_against_holdout(block_name, attrs, trained_settings)
     # Concrete wrong pairs, not just aggregate numbers -- see its docstring for why
-    # this is what actually lets the revision LLM (below) reason about what NEW
-    # attribute would fix a real mistake, not just which existing ones are weak.
+    # this lets the revision LLM (below) reason about what new attribute would fix a
+    # real mistake, not just which existing ones are weak.
     error_examples = holdout_error_examples(block_name, attrs, trained_settings)
 
-    # Exported separately from `predictions` (not gated on the 0.5 "confident
-    # match" threshold above): the CSV is a review artifact, not a decision, so it
-    # should always show the best available candidates -- confidence is conveyed by
-    # the match_probability column itself, not a hard cutoff. Otherwise a weak
+    # Exported separately from `predictions`, not gated on the 0.5 "confident match"
+    # threshold above. The CSV is a review artifact, not a decision, so it should
+    # always show the best available candidates; confidence is conveyed by the
+    # match_probability column itself, not a hard cutoff. Otherwise a weak
     # block/attribute combination can produce an empty, unhelpful file even when
-    # real (if unconfident) candidates exist -- verified case: yogurt's
-    # threshold=0.5 predictions were empty despite 304K real candidate pairs
-    # topping out at match_probability 0.21. export_predictions_csv's own
-    # `top_n` cap (default 5000) keeps the file a manageable size regardless.
+    # real, unconfident candidates exist. Verified case: yogurt's threshold=0.5
+    # predictions were empty despite 304K real candidate pairs, topping out at
+    # match_probability 0.21. export_predictions_csv's own `top_n` cap (default
+    # 5000) keeps the file a manageable size regardless.
     all_predictions = splink_model.predict(linker, threshold=0.0)
     run_dir.mkdir(parents=True, exist_ok=True)
     matches_csv_path = run_dir / f"matches_round{round_idx}.csv"
@@ -261,14 +266,14 @@ def _train_and_evaluate_round(
     )
 
     # The actual deliverable (see this module's docstring): one best FNDDS record
-    # per OFF/commercial-product record, not every candidate. No round number --
-    # always reflects this (latest) round, so a downstream consumer always reads
-    # the current best output without needing to know which round number "won".
+    # per catalog/commercial-product record, not every candidate. No round number: it
+    # always reflects this latest round, so a downstream consumer always reads the
+    # current best output without needing to know which round number "won".
     final_matches = best_match_per_catalog(all_predictions)
     final_matches_csv_path = run_dir / "final_matches.csv"
     n_final_written = export_predictions_csv(final_matches, attrs, final_matches_csv_path, top_n=None)
     log.info(
-        "Wrote %s (%d OFF records, each with its single best FNDDS match)",
+        "Wrote %s (%d catalog records, each with its single best FNDDS match)",
         final_matches_csv_path,
         n_final_written,
     )
@@ -294,22 +299,22 @@ def _train_and_evaluate_round(
 def run_linking_agent(
     block_name: str, client: ChatClient | None = None, run_dir: Path | None = None
 ) -> list[LinkingRound]:
-    """`run_dir` -- where this run's artifacts (linking_round<N>.json,
-    matches_round<N>.csv, final_matches.csv) are written; data/artifacts/<block_name>/
-    <run_id>/. Defaults to a fresh one (own new_run_id()) for a standalone call (e.g.
-    scripts/07_run_splink_and_evaluate.py); outer_loop.py passes the SAME run_dir it's
-    using for blocking/attributes too, so one outer-loop invocation's artifacts all
-    land in one run folder together."""
+    """`run_dir` is where this run's artifacts (linking_round<N>.json,
+    matches_round<N>.csv, final_matches.csv) are written: data/artifacts/
+    <block_name>/<run_id>/. Defaults to a fresh one (own new_run_id()) for a
+    standalone call (e.g. scripts/07_run_splink_and_evaluate.py). outer_loop.py
+    passes the same run_dir it uses for blocking/attributes too, so one
+    outer-loop invocation's artifacts all land in one run folder together."""
     run_dir = run_dir or run_artifacts_dir(block_name, new_run_id())
     client = client or get_llm_client()
     attrs = load_latest_attributes(block_name)
 
-    # Grounding for this loop's attribute-revision calls (below) -- the block doesn't
+    # Grounding for this loop's attribute-revision calls (below). The block does not
     # change across rounds, so this is computed once, from the raw materialized block
     # (data/blocks/<block>_{fndds,off}.parquet), not from splink_model.build_linker's
     # prepared frames: those carry only unique_id/description/search_text/attribute
-    # columns, not the raw category/brand fields _field_stats needs. Same functions,
-    # same block-scoped data, the standalone attribute agent loop already uses -- see
+    # columns, not the raw category/brand fields _field_stats needs. Uses the same
+    # functions and block-scoped data as the standalone attribute agent loop -- see
     # attributes/agent_loop.py::run_attribute_agent for the identical pattern.
     raw_fndds_df, raw_catalog_df = _load_block(block_name)
     sample_pairs = _sample_pairs(raw_fndds_df, raw_catalog_df)
@@ -318,60 +323,61 @@ def run_linking_agent(
 
     rounds: list[LinkingRound] = []
     prev_f1: float | None = None
-    # Names dropped by the retrain-on-collapse loop below, across all rounds so far --
-    # echoed to the revision LLM (via the evaluation payload) so it doesn't propose the
-    # exact same non-discriminating attribute right back, and also used to filter its
+    # Names dropped by the retrain-on-collapse loop below, across all rounds so far.
+    # Echoed to the revision LLM (via the evaluation payload) so it does not propose
+    # the same non-discriminating attribute back, and also used to filter its
     # response defensively in case it does anyway.
     auto_dropped: list[str] = []
-    # Thrashing detection: auto_dropped (above) only catches exact name reuse, but the
-    # LLM can retry the same underlying idea under a *different* attribute name every
-    # time -- each definition call invents its own snake_case name for a gap concept
-    # (see revision.py's define_attributes), so a rejected concept has no name to be
-    # recognized by next round. Verified real case (beans, LLM_DEVICE=databricks): a
+    # Thrashing detection: auto_dropped (above) only catches exact name reuse, but
+    # the LLM can retry the same underlying idea under a different attribute name
+    # every time. Each definition call invents its own snake_case name for a gap
+    # concept (see revision.py's define_attributes), so a rejected concept has no
+    # name to be recognized by the next round. Verified case (beans block): a
     # "preparation method" gap concept was proposed 3 times across rounds 3-5 (as
     # beans_preparation, then twice more), auto-dropped every time for zero
-    # discriminating power, burning 2 of a 6-round budget on an idea already disproven
-    # in its first attempt. Maps normalized gap_concept -> every attribute name tried
-    # for it so far this run, so we can tell "tried, dropped, tried again" apart from
-    # "tried once."
+    # discriminating power, burning 2 of a 6-round budget on an idea already
+    # disproven on its first attempt. Maps normalized gap_concept to every attribute
+    # name tried for it this run, so we can tell "tried, dropped, tried again" apart
+    # from "tried once."
     concept_attempts: dict[str, list[str]] = {}
-    # Full attribute definitions ever seen this run, keyed by name -- lets concept_history
-    # (below) show the LLM exactly what keyword shape it already tried for a concept,
-    # not just that something with that name failed. Seeded with the starting
-    # attributes so a redefinition of one of THOSE is also traceable.
+    # Full attribute definitions ever seen this run, keyed by name. Lets
+    # concept_history (below) show the LLM exactly what keyword shape it already
+    # tried for a concept, not just that something with that name failed. Seeded
+    # with the starting attributes so redefining one of those is also traceable.
     attempted_definitions: dict[str, dict[str, Any]] = {a["name"]: a for a in attrs}
     # Why each auto-dropped attribute failed (degenerate_attribute_columns' `kind`),
-    # keyed by name -- paired with concept_attempts/attempted_definitions to build
+    # keyed by name. Paired with concept_attempts/attempted_definitions to build
     # concept_history for the next revision call (see revision.py's identify_gap/
-    # define_attributes docstrings for why this is structured payload now, not just a
-    # guidance string: the prose thrashing note below didn't stop "preparation method"
-    # from being re-identified 3 rounds running in the run that motivated this).
+    # define_attributes docstrings for why this is structured payload, not just a
+    # guidance string: a prose thrashing note alone did not stop "preparation
+    # method" from being re-identified across 3 rounds in the run that motivated
+    # this).
     drop_reasons: dict[str, str] = {}
-    # The exact definition each auto-dropped attribute HAD at the moment it was
-    # dropped, keyed by name -- captured here rather than reused from
-    # attempted_definitions because that dict gets overwritten with each round's latest
-    # proposal, while this needs to stay frozen at drop time for the reintroduced-name
-    # guard below to compare against.
+    # The exact definition each auto-dropped attribute had at the moment it was
+    # dropped, keyed by name. Captured here rather than reused from
+    # attempted_definitions, because that dict gets overwritten with each round's
+    # latest proposal, while this needs to stay frozen at drop time for the
+    # reintroduced-name guard below to compare against.
     dropped_definitions: dict[str, dict[str, Any]] = {}
 
     for round_idx in range(agent_loop_settings.max_rounds):
         try:
             round_result, attrs, fndds_df, catalog_df = _train_and_evaluate_round(block_name, round_idx, attrs, run_dir)
-            # Proactively drop any attribute whose OWN comparison is degenerate
+            # Proactively drop any attribute whose own comparison is degenerate
             # (collapsed/label_switching/untrained -- see degenerate_attribute_columns's
             # docstring for why all three mean "no usable signal" for an attribute
-            # comparison specifically) in this round's trained model, then retrain the
-            # SAME round without it -- rather than only handing it to the LLM as feedback
-            # and hoping a future revision notices. Real cases this fixes (beans,
-            # LLM_DEVICE=ollama/databricks): `beans_is_bean_dip` stayed collapsed through 6
-            # rounds of attribute revision, and `beans_preparation_method` showed
-            # label_switching in EVERY round of the block's entire history (true pairs
+            # comparison) in this round's trained model, then retrain the same round
+            # without it, rather than only handing it to the LLM as feedback and
+            # hoping a future revision notices. Real cases this fixes on the beans
+            # block: `beans_is_bean_dip` stayed collapsed through 6 rounds of
+            # attribute revision, and `beans_preparation_method` showed
+            # label_switching in every round of the block's history (true pairs
             # agreed on it 0% of the time vs 0.2% for random decoy pairs -- see
-            # attribute_discriminative_power) -- in both cases the LLM kept revising other
-            # attributes instead of ever dropping the broken one, and the outer loop then
-            # misdiagnosed the survivor as a blocking problem. Looped (not a single pass)
-            # since dropping one attribute can occasionally unmask another; bounded
-            # naturally because `attrs` strictly shrinks each pass.
+            # attribute_discriminative_power). In both cases the LLM kept revising
+            # other attributes instead of dropping the broken one, and the outer
+            # loop then misdiagnosed the survivor as a blocking problem. Looped, not
+            # a single pass, since dropping one attribute can occasionally unmask
+            # another; bounded naturally because `attrs` strictly shrinks each pass.
             dropped_this_round: list[str] = []
             while attrs:
                 degenerate = degenerate_attribute_columns(round_result.degeneracy_flags, {a["name"] for a in attrs})
@@ -412,25 +418,26 @@ def run_linking_agent(
                 attrs = [a for a in attrs if a["name"] not in degenerate]
                 round_result, attrs, fndds_df, catalog_df = _train_and_evaluate_round(block_name, round_idx, attrs, run_dir)
         except Exception:
-            # Training itself can fail, not just the LLM revision call below (see
-            # splink_model.build_comparisons' docstring for the verified real case:
-            # a weak local model, LLM_DEVICE=ollama qwen3:4b-instruct-2507-q4_K_M,
-            # proposed/kept attributes that all ended up unobservable and got dropped,
-            # leaving zero comparisons for splink to train -- previously masked by
-            # `description` always being a fallback comparison, now a clear ValueError
-            # instead of a cryptic splink-internals SQL crash, but still needs to be
-            # caught here rather than take down the whole run).
+            # Training itself can fail, not just the LLM revision call below. See
+            # splink_model.build_comparisons' docstring for the verified case: a
+            # weak local model proposed and kept attributes that all ended up
+            # unobservable and got dropped, leaving zero comparisons for splink to
+            # train. This used to be masked by `description` always being a
+            # fallback comparison; now it raises a clear ValueError instead of a
+            # cryptic splink-internals SQL crash, but still needs to be caught here
+            # rather than take down the whole run.
             log.exception(
                 "Training failed for block '%s' round %d; stopping here.", block_name, round_idx
             )
             if not rounds:
-                # Round 0 itself never produced a usable model -- there is no prior
-                # round's attributes to fall back to (unlike the revision-call failure
-                # below, which always has at least round 0 already recorded), so
-                # there's nothing left to report. Matches what callers (e.g.
-                # outer_loop.diagnose_blocking_problem, select_best_round) already
-                # expect from a linking loop that produced no rounds -- both handle an
-                # empty list, not just a nonempty one with a bad last entry.
+                # Round 0 itself never produced a usable model. There is no prior
+                # round's attributes to fall back to, unlike the revision-call
+                # failure below, which always has at least round 0 already
+                # recorded, so there is nothing left to report. This matches what
+                # callers (e.g. outer_loop.diagnose_blocking_problem,
+                # select_best_round) already expect from a linking loop that
+                # produced no rounds: both handle an empty list, not just a
+                # nonempty one with a bad last entry.
                 log.error(
                     "block '%s': linking produced zero usable rounds -- the starting "
                     "attribute set has no comparisons splink can train on. Nothing to "
@@ -456,7 +463,7 @@ def run_linking_agent(
             "block=%s round=%d degeneracy_flags=%d holdout_precision=%s holdout_recall=%s holdout_f1=%s "
             "(category_precision=%s category_recall=%s category_f1=%s -- see score_against_holdout's "
             "docstring for why exact-UPC and category-level numbers can diverge this much) "
-            "(max_achievable_f1=%s given %s resolvable / %s ambiguous true OFF items in this sample -- "
+            "(max_achievable_f1=%s given %s resolvable / %s ambiguous true catalog items in this sample -- "
             "see _resolvable_ceiling's docstring for what caps this below 1.0)",
             block_name,
             round_idx,
@@ -478,28 +485,28 @@ def run_linking_agent(
             log.info("Linking loop for '%s' stabilized after round %d", block_name, round_idx)
             break
 
-        # Ask the LLM to revise the attribute set given this round's evaluation +
-        # a fresh correlation check, same as the standalone attribute agent loop --
-        # including the same block-grounded sample_pairs/field_stats/candidate_terms
-        # (computed once, above), not just correlation/evaluation numbers in isolation.
-        # Decomposed into keep/drop -> gap-identification -> definition (see
-        # attributes/revision.py) rather than one big "revise everything" call --
-        # degeneracy_flags deliberately excluded from what's shown here: a degenerate
-        # attribute-column flag is now auto-remediated above (proactive drop, before
-        # this point) rather than something the LLM needs to review/act on itself.
+        # Ask the LLM to revise the attribute set given this round's evaluation and a
+        # fresh correlation check, same as the standalone attribute agent loop.
+        # Includes the same block-grounded sample_pairs/field_stats/candidate_terms
+        # (computed once, above), not just correlation/evaluation numbers in
+        # isolation. Decomposed into keep/drop -> gap-identification -> definition
+        # (see attributes/revision.py), rather than one big "revise everything"
+        # call. degeneracy_flags is deliberately excluded from what is shown here: a
+        # degenerate attribute-column flag is auto-remediated above (proactive drop,
+        # before this point), not something the LLM needs to review or act on.
         values_df = _pooled_values(attrs, fndds_df.rename(columns={"search_text": "fndds_search_text"}), catalog_df)
         correlation_flags = check_correlations(values_df)
         evaluation: dict[str, Any] = {**holdout_eval, "attribute_discriminative_power": discriminative_power}
-        # best_round_so_far -- reuses select_best_round (the same (not collapsed, no
-        # degeneracy, f1) priority the END of this loop uses to pick the actual
-        # deliverable, see its docstring) so the revision call gets that same
-        # trajectory awareness DURING the loop, not only after it's over. Verified
-        # real gap this closes (beans, LLM_DEVICE=databricks): round 2 was this run's
-        # best (f1=0.065); rounds 3-5 kept revising forward with strictly worse f1 each
-        # time, with nothing telling the LLM it had drifted past its own best result
-        # until the outer regression-revert discarded 3 rounds' worth of exploration
-        # after the fact. Only worth mentioning when it's NOT the round currently being
-        # evaluated -- no signal in "the best round so far is this one."
+        # best_round_so_far reuses select_best_round: the same (not collapsed, no
+        # degeneracy, f1) priority the end of this loop uses to pick the actual
+        # deliverable (see its docstring). This gives the revision call that same
+        # trajectory awareness during the loop, not only after it is over. Verified
+        # gap this closes (beans block): round 2 was this run's best (f1=0.065);
+        # rounds 3-5 kept revising forward with strictly worse f1 each time, with
+        # nothing telling the LLM it had drifted past its own best result, until the
+        # outer regression-revert discarded 3 rounds' worth of exploration after the
+        # fact. Only worth mentioning when it is not the round currently being
+        # evaluated: there is no signal in "the best round so far is this one."
         best_so_far = select_best_round(rounds)
         best_round_f1 = None
         if best_so_far.round != round_idx:
@@ -533,10 +540,11 @@ def run_linking_agent(
                 "different signal, not another rename of the same keywords."
             )
             guidance = f"{guidance}\n\n{note}" if guidance else note
-        # Structured version of the same "already tried this" information above -- see
-        # revision.py's identify_gap/define_attributes docstrings. Only includes
-        # concepts with at least one attempt that actually got auto-dropped (a concept
-        # still under evaluation, not yet proven to fail, has nothing to report here).
+        # Structured version of the same "already tried this" information above --
+        # see revision.py's identify_gap/define_attributes docstrings. Only includes
+        # concepts with at least one attempt that actually got auto-dropped. A
+        # concept still under evaluation, not yet proven to fail, has nothing to
+        # report here.
         concept_history: dict[str, list[dict[str, Any]]] = {}
         for concept, names in concept_attempts.items():
             entries = [
@@ -552,11 +560,11 @@ def run_linking_agent(
             ]
             if entries:
                 concept_history[concept] = entries
-        # has_prior_state=True unconditionally -- unlike blocking/attributes' round 0,
-        # this loop never lacks prior state: it always starts from an already-persisted
-        # attribute set (see load_latest_attributes above), so every round here has
-        # real evidence/an existing set to stay faithful to, never a from-scratch
-        # "exploration" call.
+        # has_prior_state=True unconditionally. Unlike blocking/attributes' round 0,
+        # this loop never lacks prior state: it always starts from an
+        # already-persisted attribute set (see load_latest_attributes above), so
+        # every round here has real evidence and an existing set to stay faithful
+        # to, never a from-scratch "exploration" call.
         temperature = round_temperature(round_idx, has_prior_state=True)
         log.info(
             "Linking and revising matching attributes for block '%s' round %d: asking the LLM to revise matching attributes based "
@@ -586,17 +594,18 @@ def run_linking_agent(
             for a in new_attrs:
                 attempted_definitions[a["name"]] = a
             if gap_concept:
-                # Whichever name(s) in new_attrs didn't already exist in attrs came
-                # from this gap concept (a redefine/keep can't introduce a new name --
-                # see define_attributes) -- record them against the concept so a later
-                # round can recognize "same idea, new name" (see concept_attempts above).
+                # Any name in new_attrs that did not already exist in attrs came
+                # from this gap concept. A redefine or keep cannot introduce a new
+                # name -- see define_attributes. Record these names against the
+                # concept, so a later round can recognize "same idea, new name" (see
+                # concept_attempts above).
                 new_from_gap = [a["name"] for a in new_attrs if a["name"] not in {x["name"] for x in attrs}]
                 if new_from_gap:
                     concept_attempts.setdefault(gap_concept.strip().lower(), []).extend(new_from_gap)
         except Exception:
-            # See blocking/agent_loop.py's identical handling for why: this round's own
-            # training/evaluation already succeeded and is already appended to `rounds`
-            # -- only the *next* round's revision is lost, so just stop here rather
+            # See blocking/agent_loop.py's identical handling for why: this round's
+            # own training/evaluation already succeeded and is already appended to
+            # `rounds`. Only the next round's revision is lost, so stop here rather
             # than losing everything to an uncaught exception.
             log.exception(
                 "Attribute-revision call failed after round %d for block '%s'; "
@@ -606,7 +615,7 @@ def run_linking_agent(
             )
             break
         if auto_dropped:
-            # See filter_reintroduced_attributes' docstring for the verified real
+            # See filter_reintroduced_attributes' docstring for the verified
             # regression a name-only version of this guard caused.
             new_attrs, same_as_before, reintroduced_new_definition = filter_reintroduced_attributes(
                 new_attrs, auto_dropped, dropped_definitions
@@ -638,20 +647,21 @@ def run_linking_agent(
         prev_f1 = cur_f1
 
     if not rounds:
-        # Defensive backstop, not the primary guard -- the per-round try/except above
-        # already returns early on a round-0 training failure, the only realistic way
-        # to reach here with an empty list. Cheap insurance against select_best_round's
-        # max() crashing on an empty sequence if some future code path ever leaves
-        # `rounds` empty a different way.
+        # Defensive backstop, not the primary guard. The per-round try/except above
+        # already returns early on a round-0 training failure, the only realistic
+        # way to reach here with an empty list. Cheap insurance against
+        # select_best_round's max() crashing on an empty sequence if some future
+        # code path ever leaves `rounds` empty a different way.
         client.log_usage_summary(label=f"{block_name} linking, cumulative")
         return []
 
-    # If the round the loop actually ended on isn't the best one produced (see
+    # If the round the loop actually ended on is not the best one produced (see
     # select_best_round's docstring for the verified regression case), the "always
-    # reflects the latest run" final_matches_<block>.csv would otherwise silently ship
-    # a worse result than what this run already found. Retraining costs nothing
-    # LLM-related (splink training/prediction on these block sizes is seconds, not
-    # minutes) so this is cheap insurance, run regardless of how many rounds happened.
+    # reflects the latest run" final_matches_<block>.csv would otherwise silently
+    # ship a worse result than what this run already found. Retraining costs nothing
+    # LLM-related, since splink training/prediction on these block sizes takes
+    # seconds, not minutes, so this is cheap insurance, run regardless of how many
+    # rounds happened.
     best = select_best_round(rounds)
     if best.round != rounds[-1].round:
         log.warning(
@@ -675,7 +685,7 @@ def run_linking_agent(
         final_matches_csv_path = run_dir / "final_matches.csv"
         n_final_written = export_predictions_csv(final_matches, best.attributes, final_matches_csv_path, top_n=None)
         log.info(
-            "Restored %s from round %d (%d OFF records, each with its single best FNDDS match)",
+            "Restored %s from round %d (%d catalog records, each with its single best FNDDS match)",
             final_matches_csv_path,
             best.round,
             n_final_written,

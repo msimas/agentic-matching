@@ -1,14 +1,19 @@
-"""Bounded (N=3 by default) agentic loop for matching-attribute construction -- the
-attribute-stage counterpart to blocking/agent_loop.py. The LLM proposes an attribute
-set (seeded from seed_rules.SEED_ATTRIBUTES when available, e.g. yogurt; from scratch
-otherwise, e.g. beans), it's checked for pairwise correlation on the block's own
-population, and the LLM revises based on the correlation flags — stopping early once no
-attribute pair is flagged (or the set stops changing). Each round is logged to
-data/artifacts/ for SME review, and the final attribute set is persisted as a versioned
-JSON artifact under attributes/generated/<block>/ — this is the "versioned, testable
-artifact" the extraction logic is defined by (attributes are keyword-rule based,
-computed uniformly by attributes/rules.py's apply_attribute, so a declarative versioned
-JSON plays the role generated Python code would for a richer rule language).
+"""Bounded agentic loop (N=3 rounds by default) that builds a matching
+attribute set. This is the attribute-stage counterpart to
+blocking/agent_loop.py.
+
+The LLM proposes an attribute set, seeded from seed_rules.SEED_ATTRIBUTES
+when available (e.g. yogurt), or built from scratch otherwise (e.g. beans).
+The set is checked for pairwise correlation on the block's own population,
+and the LLM revises it based on the correlation flags. The loop stops early
+once no attribute pair is flagged, or the set stops changing. Each round is
+logged to data/artifacts/ for SME review. The final attribute set is
+persisted as a versioned JSON artifact under attributes/generated/<block>/.
+
+This versioned JSON is the artifact the extraction logic is defined by.
+Attributes are keyword-rule based and computed uniformly by
+attributes/rules.py's apply_attribute, so a declarative versioned JSON plays
+the role generated Python code would for a richer rule language.
 """
 
 from __future__ import annotations
@@ -39,21 +44,21 @@ GENERATED_DIR = Path(__file__).resolve().parent / "generated"
 
 _TOKEN_RE = re.compile(r"[a-z]+")
 
-# Generic connector/context words -- never useful as a matching attribute regardless of
-# how often they split the block. Deliberately small and boring (unlike blocking's
-# genericity problem, an over-broad attribute candidate isn't a memory risk, just noise
-# that correlation_check/degeneracy_check downstream can catch) -- see
-# _candidate_boolean_terms's docstring for why within-block frequency, not catalog-wide
-# frequency, is the relevant signal here.
+# Generic connector/context words. These are never useful as a matching attribute,
+# regardless of how often they split the block. Deliberately small and boring: unlike
+# blocking's genericity problem, an over-broad attribute candidate is not a memory
+# risk here, just noise that correlation_check/degeneracy_check downstream can
+# catch. See _candidate_boolean_terms's docstring for why within-block frequency,
+# not catalog-wide frequency, is the relevant signal here.
 _ATTRIBUTE_MINING_STOPWORDS = {
     "the", "and", "or", "of", "with", "a", "an", "in", "to", "for", "as", "is", "on",
     "not", "no", "ns", "nfs", "type", "from", "added", "fat", "other", "than", "made",
     "based", "ready",
-    # OFF's search_text folds in its categories_tags taxonomy (e.g.
-    # "en:plant-based-foods-and-beverages en:legumes-and-their-products"), which
-    # contributes real signal for some concepts (e.g. "meat" mainly shows up via
+    # the catalog's search_text folds in its categories_tags taxonomy (e.g.
+    # "en:plant-based-foods-and-beverages en:legumes-and-their-products"). This
+    # contributes real signal for some concepts, e.g. "meat" mainly shows up via
     # category tags like "en:meat-based-products" rather than literally in product
-    # names) but also boilerplate scaffolding words common to nearly every OFF category.
+    # names, but it also adds boilerplate words common to nearly every catalog category.
     "plant", "foods", "beverages", "products", "their", "food", "legumes",
 }
 
@@ -67,18 +72,21 @@ class AttributeRound:
 
 
 def select_final_attributes(rounds: list[AttributeRound]) -> list[dict[str, Any]]:
-    """Pick which round's attribute set to persist as attributes/generated/<block>/
-    latest.json -- NOT just the last round. Hitting max_rounds before the
-    correlation-flag count returns to 0 means the LAST round isn't necessarily the
-    best one produced (same principle as blocking/agent_loop.py's _select_final_rule
-    and linking/agent_loop.py's select_best_round -- this loop's only quality signal is
-    correlation_flags, since it never trains a real model against real match outcomes;
-    see this module's docstring for why that's a deliberately cheaper, earlier check).
+    """Pick which round's attribute set to persist as
+    attributes/generated/<block>/latest.json. Not just the last round.
 
-    Scored as (non-empty, fewest correlation flags, round index) in that priority
-    order: an empty attribute set is disqualified outright (trivially "0 correlation
-    flags" but useless), then prefer fewer flags, then the most-revised (latest) round
-    among ties.
+    Hitting max_rounds before the correlation-flag count returns to 0 means
+    the last round is not necessarily the best one produced. This is the
+    same principle as blocking/agent_loop.py's _select_final_rule and
+    linking/agent_loop.py's select_best_round: this loop's only quality
+    signal is correlation_flags, since it never trains a real model against
+    real match outcomes. See this module's docstring for why that is a
+    deliberately cheaper, earlier check.
+
+    Scored as (non-empty, fewest correlation flags, round index), in that
+    priority order. An empty attribute set is disqualified outright: it
+    trivially has 0 correlation flags but is useless. Otherwise prefer fewer
+    flags, then the most-revised (latest) round among ties.
     """
 
     def _score(r: AttributeRound) -> tuple[bool, int, int]:
@@ -109,12 +117,14 @@ def _sample_pairs(fndds_df: pd.DataFrame, catalog_df: pd.DataFrame, n: int = 30)
 
 
 def _field_stats(fndds_df: pd.DataFrame, catalog_df: pd.DataFrame, k: int = 15) -> dict[str, Any]:
-    """Most common real values of each side's categorical fields *within this block's
-    population* (not the whole catalog -- see profiling.py for that, used by the
-    blocking stage instead). Grounds categorical attribute proposals (e.g. fat_level's
-    categories, beans' bean_type categories) in values that actually occur here, rather
-    than the LLM inventing plausible-sounding category names/keywords from world
-    knowledge alone."""
+    """Return the most common real values of each side's categorical fields
+    within this block's population, not the whole catalog. (See profiling.py
+    for the whole-catalog version, used by the blocking stage instead.)
+
+    This grounds categorical attribute proposals, e.g. fat_level's
+    categories or beans' bean_type categories, in values that actually occur
+    here, instead of the LLM inventing plausible-sounding category
+    names/keywords from world knowledge alone."""
     stats: dict[str, Any] = {}
     if "wweia_food_category_description" in fndds_df.columns:
         counts = fndds_df["wweia_food_category_description"].dropna().value_counts().head(k)
@@ -150,34 +160,41 @@ def _candidate_boolean_terms(
     max_frac: float = 0.9,
     k: int = 15,
 ) -> list[dict[str, Any]]:
-    """Tokens that split *this block's own population* into a meaningful
-    minority/majority on at least one side (not near-0% or near-100%, which wouldn't
-    discriminate anything) -- candidate boolean matching attributes (e.g. has_meat,
-    with_rice for beans), mined directly from the block's own free text rather than
-    invented from scratch. This is the attribute-side counterpart to blocking's keyword
-    mining, but the direction of the frequency check is the opposite: blocking rejects
-    tokens too common *catalog-wide* (a memory/precision risk at OFF's ~4.66M-row
-    scale); this instead wants tokens that are moderately common *within the block*
-    (a near-0%-or-100% split can't discriminate matches from non-matches at all).
+    """Find tokens that split this block's own population into a meaningful
+    minority/majority on at least one side (not near-0% or near-100%, which
+    would not discriminate anything). These are candidate boolean matching
+    attributes (e.g. has_meat, with_rice for beans), mined directly from the
+    block's own free text rather than invented from scratch.
 
-    Mines FNDDS's `description` and OFF's `search_text` (product name + categories_tags
-    + brands -- see catalog_text.py) -- some real signal (e.g. "meat") shows up mainly via
-    OFF's categories_tags taxonomy rather than literally in the product name, so it's
-    worth including, at the cost of some category-taxonomy boilerplate that
-    `_ATTRIBUTE_MINING_STOPWORDS` filters out. Ranks candidates by the *minimum* of
-    their two sides' fractions (i.e. prefers terms with corroborating signal on BOTH
-    sides) rather than by raw combined frequency -- FNDDS's "beans" block catches some
-    unrelated mixed-dish categories (pasta, potato, sandwich dishes that happen to also
-    mention beans), whose incidental vocabulary ("potato", "sandwich", ...) would
-    otherwise dominate a pure-frequency ranking despite being one-sided noise.
+    This is the attribute-side counterpart to blocking's keyword mining, but
+    the frequency check runs in the opposite direction: blocking rejects
+    tokens too common catalog-wide (a memory/precision risk at the catalog's
+    ~4.66M-row scale); this instead wants tokens that are moderately common
+    within the block, since a near-0%-or-100% split cannot discriminate
+    matches from non-matches at all.
 
-    Does NOT attempt to group synonyms/translations across languages (e.g. "pork" vs
-    "porc") -- recognizing those as the same concept is exactly the kind of reasoning a
-    real LLM should do better than frequency counting; a mined candidate's keyword list
-    is just the literal token itself, applied identically on both sides. This is also
-    why single mined tokens (e.g. "meat" alone) cover less than a hand-curated
-    multi-synonym keyword list (e.g. "pork"/"beef"/"bacon"/"sausage"/"ham"/"meat")
-    would -- a real LLM's proposal should be more complete than this mock's.
+    Mines FNDDS's `description` and the catalog's `search_text` (product name +
+    categories_tags + brands; see catalog_text.py). Some real signal, e.g.
+    "meat", shows up mainly via the catalog's categories_tags taxonomy rather than
+    literally in the product name, so it is worth including, at the cost of
+    some category-taxonomy boilerplate that `_ATTRIBUTE_MINING_STOPWORDS`
+    filters out. Ranks candidates by the minimum of their two sides'
+    fractions, preferring terms with corroborating signal on both sides,
+    rather than by raw combined frequency. FNDDS's "beans" block catches
+    some unrelated mixed-dish categories (pasta, potato, sandwich dishes
+    that happen to also mention beans), whose incidental vocabulary
+    ("potato", "sandwich", ...) would otherwise dominate a pure-frequency
+    ranking despite being one-sided noise.
+
+    Does not group synonyms or translations across languages (e.g. "pork"
+    vs "porc"). Recognizing those as the same concept is exactly the kind
+    of reasoning a real LLM should do better than frequency counting; a
+    mined candidate's keyword list is just the literal token itself,
+    applied identically on both sides. This is also why single mined
+    tokens (e.g. "meat" alone) cover less than a hand-curated
+    multi-synonym keyword list (e.g. "pork"/"beef"/"bacon"/"sausage"/
+    "ham"/"meat") would: a real LLM's proposal should be more complete
+    than this mock's.
     """
     canonical_terms = CANONICAL_BLOCK_TERMS.get(block_name, [block_name])
     exclude = set(_ATTRIBUTE_MINING_STOPWORDS)
@@ -214,22 +231,26 @@ def _pooled_values(attrs: list[dict[str, Any]], fndds_df: pd.DataFrame, catalog_
 def run_attribute_agent(
     block_name: str, client: ChatClient | None = None, run_dir: Path | None = None
 ) -> list[AttributeRound]:
-    """`run_dir` -- where this run's artifacts (attributes_round<N>.json) are written;
-    data/artifacts/<block_name>/<run_id>/. Defaults to a fresh one (own new_run_id())
-    for a standalone call (e.g. scripts/06_run_matching_agent.py); outer_loop.py passes
-    the SAME run_dir it's using for blocking/linking too, so one outer-loop
-    invocation's artifacts all land in one run folder together. Unrelated to
-    attributes/generated/<block>/latest.json (see this module's docstring) -- that's
-    the persisted, currently-in-effect attribute definition linking reads, not a
-    per-run diagnostic record, and isn't run-scoped."""
+    """Run the attribute agent loop for one block.
+
+    `run_dir` is where this run's artifacts (attributes_round<N>.json) are
+    written: data/artifacts/<block_name>/<run_id>/. It defaults to a fresh
+    directory (own new_run_id()) for a standalone call, e.g.
+    scripts/06_run_matching_agent.py. outer_loop.py passes the same run_dir
+    it uses for blocking/linking, so one outer-loop invocation's artifacts
+    all land in one run folder. This is unrelated to
+    attributes/generated/<block>/latest.json (see this module's docstring),
+    which is the persisted, currently-in-effect attribute definition
+    linking reads, not a per-run diagnostic record, and is not run-scoped."""
     run_dir = run_dir or run_artifacts_dir(block_name, new_run_id())
     client = client or get_llm_client()
     fndds_df, catalog_df = _load_block(block_name)
     sample_pairs = _sample_pairs(fndds_df, catalog_df)
     field_stats = _field_stats(fndds_df, catalog_df)
     candidate_terms = _candidate_boolean_terms(fndds_df, catalog_df, block_name)
-    # For info_requests.py's "need more info" fulfillment (see attributes/revision.py)
-    # -- plain text already loaded for this round, no extra query capability needed.
+    # For info_requests.py's "need more info" fulfillment (see attributes/revision.py).
+    # This is plain text already loaded for this round; no extra query capability
+    # is needed.
     fndds_texts = fndds_df["description"].tolist()
     catalog_texts = catalog_df["search_text"].tolist()
 
@@ -249,8 +270,9 @@ def run_attribute_agent(
         )
         try:
             if existing is None:
-                # Nothing to keep/drop/gap-fill yet -- the single "propose from
-                # scratch" call (unchanged from before the decomposed-revision work).
+                # Nothing to keep/drop/gap-fill yet. This is the single "propose
+                # from scratch" call, unchanged from before the decomposed-revision
+                # work.
                 sys_p, user_p = build_attribute_prompt(
                     block_name,
                     sample_pairs,
@@ -262,9 +284,9 @@ def run_attribute_agent(
                 attrs = filter_valid_attributes(response["attributes"])
                 rationale = response.get("rationale", "")
             else:
-                # Decomposed revision (see attributes/revision.py) -- this loop has no
-                # trained-model evaluation/error_examples (it never trains a real
-                # linker), only correlation_flags.
+                # Decomposed revision (see attributes/revision.py). This loop has no
+                # trained-model evaluation/error_examples, since it never trains a
+                # real linker, only correlation_flags.
                 attrs, rationale, _gap_concept = revise_attributes(
                     client,
                     block_name,
@@ -282,8 +304,8 @@ def run_attribute_agent(
                 )
         except Exception:
             # See blocking/agent_loop.py's identical handling for why: a real LLM
-            # backend can fail a round outright, and rounds already completed (and
-            # already materialized on disk) shouldn't be thrown away over it.
+            # backend can fail a round outright, and rounds already completed and
+            # materialized on disk should not be thrown away over it.
             if rounds:
                 log.exception(
                     "Round %d failed for block '%s'; stopping here and using the best "
@@ -310,10 +332,10 @@ def run_attribute_agent(
         )
         _write_artifact(run_dir, rounds[-1])
 
-        # Content-sensitive, not name-only (see attribute_set_signature's docstring
+        # Content-sensitive, not name-only. See attribute_set_signature's docstring
         # for the real case a name-only check missed: a "redefine" that keeps an
         # attribute's name but changes its keywords looks like "no change" under a
-        # name-only comparison, incorrectly stopping the loop on a real revision).
+        # name-only comparison, incorrectly stopping the loop on a real revision.
         prev_signature = attribute_set_signature(existing) if existing else None
         if not correlation_flags and prev_signature == attribute_set_signature(attrs):
             log.info("Attribute loop for '%s' stabilized after round %d", block_name, round_idx)

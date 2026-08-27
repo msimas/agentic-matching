@@ -6,9 +6,10 @@ ATTRS = [{"name": "vegetable_type", "kind": "categorical"}, {"name": "is_frozen"
 
 
 def _frames():
-    # 3 FNDDS records, each with a true OFF match plus several decoys. vegetable_type
-    # agrees only on the true pairs (a real discriminator); is_frozen is "False"
-    # everywhere, so it agrees on true pairs AND decoys alike (not discriminating).
+    # 3 FNDDS records, each with a true catalog match and several decoys.
+    # vegetable_type agrees only on true pairs, so it discriminates.
+    # is_frozen is "False" everywhere. It agrees on true pairs and decoys alike.
+    # It does not discriminate.
     fndds_df = pd.DataFrame(
         [
             {"unique_id": "f1", "vegetable_type": "onion", "is_frozen": "False"},
