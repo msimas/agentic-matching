@@ -50,6 +50,7 @@ from agentic_matching.linking.evaluate import (
     plausibility_report,
     score_against_holdout,
 )
+from agentic_matching.linking.nutrient_check import compute_nutrient_deviation
 from agentic_matching.linking.nutrition_priors import apply_nutrition_priors
 from agentic_matching.llm.client import ChatClient, get_llm_client
 
@@ -82,6 +83,11 @@ class LinkingRound:
     # run_linking_agent. Empty for a round that never needed this. Kept on the record,
     # not just logged, so it is visible in the artifact JSON without grepping logs.
     dropped_attributes: list[str] = field(default_factory=list)
+    # Independent nutrient-value cross-check on this round's final_matches -- see
+    # nutrient_check.py's module docstring. {"available": False, "reason": ...} when
+    # the active catalog source has no nutrient data configured/built; a real report
+    # otherwise. v1 is reporting only: this does not affect select_best_round.
+    nutrient_deviation: dict[str, Any] = field(default_factory=dict)
 
 
 def _choose_attributes_to_drop(
@@ -278,6 +284,13 @@ def _train_and_evaluate_round(
         n_final_written,
     )
 
+    # Independent of every other signal above (see nutrient_check.py's module
+    # docstring): scores final_matches itself, since that's what actually ships, not
+    # the full candidate pool. Cheap relative to training/prediction, so run every
+    # round unconditionally; gracefully reports {"available": False} rather than
+    # raising when the active catalog source has no nutrient data configured.
+    nutrient_deviation = compute_nutrient_deviation(final_matches)
+
     rationale = f"round {round_idx} trained with {len(attrs)} attributes"
     round_obj = LinkingRound(
         round=round_idx,
@@ -290,6 +303,7 @@ def _train_and_evaluate_round(
         n_candidate_pairs=len(all_predictions),
         n_final_matches=n_final_written,
         rationale=rationale,
+        nutrient_deviation=nutrient_deviation,
         matches_csv=str(matches_csv_path),
         final_matches_csv=str(final_matches_csv_path),
     )
@@ -497,6 +511,16 @@ def run_linking_agent(
         values_df = _pooled_values(attrs, fndds_df.rename(columns={"search_text": "fndds_search_text"}), catalog_df)
         correlation_flags = check_correlations(values_df)
         evaluation: dict[str, Any] = {**holdout_eval, "attribute_discriminative_power": discriminative_power}
+        # Only included when there's real data behind it (see nutrient_check.py's
+        # module docstring) -- a run without nutrient data built sees no new prompt
+        # content at all, not a payload full of nulls. Only the aggregate numbers, not
+        # high_deviation_examples: those are for artifact-JSON/SME review, not sized
+        # for a prompt payload the way holdout_error_examples' curated few are.
+        if round_result.nutrient_deviation.get("available") and round_result.nutrient_deviation.get("mean_deviation") is not None:
+            evaluation["nutrient_deviation"] = {
+                "mean_deviation": round_result.nutrient_deviation["mean_deviation"],
+                "pct_high_deviation": round_result.nutrient_deviation["pct_high_deviation"],
+            }
         # best_round_so_far reuses select_best_round: the same (not collapsed, no
         # degeneracy, f1) priority the end of this loop uses to pick the actual
         # deliverable (see its docstring). This gives the revision call that same

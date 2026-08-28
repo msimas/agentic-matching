@@ -83,6 +83,19 @@ PROFILING_DIR = DATA_DIR / "profiling"
 # the catalog's ~4.66M rows.
 OFF_SEARCH_TEXT_PARQUET = DATA_DIR / "parquet" / "off_search_text.parquet"
 
+# Precomputed per-product nutrient values (see nutrients.py's NUTRIENT_FIELDS),
+# extracted from OFF's raw `nutriments` struct array by off_nutrients.py -- used only
+# by linking/nutrient_check.py's nutrient-deviation QC signal, not by blocking or
+# attribute mining, so it is built lazily on first use rather than unconditionally
+# like OFF_SEARCH_TEXT_PARQUET above.
+OFF_NUTRIENTS_PARQUET = DATA_DIR / "parquet" / "off_nutrients.parquet"
+
+# Same idea, FNDDS side: one row per fdc_id with the same NUTRIENT_FIELDS columns,
+# pivoted from fdc.duckdb's fndds__food_nutrient/fndds__nutrient tables by
+# fndds_nutrients.py. FNDDS has no CatalogSource adapter (see catalog_source.py's
+# docstring for why), so this path lives here rather than on a CatalogSource value.
+FNDDS_NUTRIENTS_PARQUET = DATA_DIR / "parquet" / "fndds_nutrients.parquet"
+
 # The four USDA datasets in scope for this POC (name -> directory slug).
 FDC_DATASETS = {
     "foundation_food": "foundation",

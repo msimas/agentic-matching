@@ -57,6 +57,15 @@ class CatalogSource:
     # `off_text.flatten`; a differently-shaped catalog supplies its own). Signature:
     # flatten_sql(raw_parquet_path, out_parquet_path) -> None.
     flatten_sql: Callable[[str, str], None]
+    # Same idea, for linking/nutrient_check.py's nutrient-deviation QC signal (see its
+    # module docstring): a per-product nutrition-facts parquet, plus the flatten step
+    # that builds it (OFF's is off_nutrients.flatten). Both optional, default None --
+    # a catalog source that has no nutrition-facts data to offer (or simply hasn't
+    # been wired up for this yet) declines gracefully rather than being forced to
+    # supply a no-op. nutrient_check.py checks for None before trying to build or read
+    # either.
+    nutrients_parquet: Path | None = None
+    flatten_nutrients_sql: Callable[[str, str], None] | None = None
 
 
 # The one real instantiation this project actually uses today. Imports config/off_text
@@ -64,7 +73,8 @@ class CatalogSource:
 # stays the source of truth for filesystem paths, off_text.py stays the source of truth
 # for OFF's specific flattening SQL, and this module just wires the two together into
 # one `CatalogSource` value everything else imports.
-from agentic_matching.config import OFF_PARQUET, OFF_SEARCH_TEXT_PARQUET  # noqa: E402
+from agentic_matching.config import OFF_NUTRIENTS_PARQUET, OFF_PARQUET, OFF_SEARCH_TEXT_PARQUET  # noqa: E402
+from agentic_matching.off_nutrients import flatten as _off_flatten_nutrients  # noqa: E402
 from agentic_matching.off_text import flatten as _off_flatten  # noqa: E402
 
 OFF_SOURCE = CatalogSource(
@@ -80,6 +90,8 @@ OFF_SOURCE = CatalogSource(
     search_text_col="search_text",
     generic_term_min_doc_count=None,  # derived from row count -- see profiling.py
     flatten_sql=_off_flatten,
+    nutrients_parquet=OFF_NUTRIENTS_PARQUET,
+    flatten_nutrients_sql=_off_flatten_nutrients,
 )
 
 # Every consumer that used to hardcode an OFF-specific path/column/constant should read

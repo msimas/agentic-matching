@@ -22,6 +22,21 @@
       "plain",
       "nature",
       "natural"
+    ],
+    "fndds_exclude_keywords": [
+      "fruit",
+      "strawberry",
+      "blueberry",
+      "peach",
+      "berry"
+    ],
+    "catalog_exclude_keywords": [
+      "fruit",
+      "strawberry",
+      "blueberry",
+      "peach",
+      "berry",
+      "fraise"
     ]
   },
   {

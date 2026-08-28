@@ -81,6 +81,13 @@ A blocking rule for a side (fndds or catalog) is a boolean predicate over that s
   - "exclude_keywords": lowercase substrings that, if present, take a record OUT of \
     the block even if a keyword/category matched (use sparingly, only for clear \
     false-positive patterns you observe in the samples).
+Any keyword (in "keywords" or "exclude_keywords") may instead be an ORDERED PATTERN: \
+several terms separated by " ... ", e.g. "pepper ... sweet ... red" -- matches when \
+ALL the terms appear, in that order, anywhere in the text, ignoring words between them. \
+Use this instead of a plain substring when several word orderings are all valid for \
+the same concept (e.g. "PEPPER very SWEET cherry RED" and "PEPPER extra SWEET rosy \
+RED" should both match one rule, not two) -- one ordered pattern instead of one \
+keyword per observed ordering.
 
 Two keyword pitfalls to avoid, both verified to actually happen with this prompt:
   - Boilerplate false positives: FNDDS's "Additional Description" field is full of \
@@ -301,6 +308,11 @@ A blocking rule for a side (fndds or catalog) is a boolean predicate over that s
   - "exclude_keywords": lowercase substrings that, if present, take a record OUT of \
     the block even if a keyword/category matched (use sparingly, only for clear \
     false-positive patterns you observe in the samples).
+Any keyword (in "keywords" or "exclude_keywords") may instead be an ORDERED PATTERN: \
+several terms separated by " ... ", e.g. "pepper ... sweet ... red" -- matches when \
+ALL the terms appear, in that order, anywhere in the text, ignoring words between them. \
+Use this instead of a plain substring when several word orderings are all valid for \
+the same concept -- one ordered pattern instead of one keyword per observed ordering.
 
 Two keyword pitfalls to avoid, both verified to actually happen with this prompt:
   - Boilerplate false positives: FNDDS's "Additional Description" field is full of \
@@ -385,6 +397,22 @@ another block's). For each attribute, specify how to compute it on each side as 
 keyword-based rule (the runtime uses simple case-insensitive substring matching \
 against the block's text fields — you are proposing the keyword lists and (for \
 categorical attributes) the category values, not writing code).
+
+A boolean attribute (or, for a categorical attribute, one category) may also specify \
+"fndds_exclude_keywords"/"catalog_exclude_keywords" alongside its \
+fndds_keywords/catalog_keywords -- optional, omit unless needed. If present, a \
+keyword match is suppressed (the attribute does not fire / that category is not \
+selected) when an exclude keyword ALSO occurs in the same text. Use this when a \
+keyword alone is ambiguous, e.g. an "is_fresh" attribute matching "fresh" should \
+exclude "frozen" so "fresh-frozen" or "made from frozen, tastes fresh" doesn't get \
+incorrectly marked fresh -- the same include/exclude pattern this project's blocking \
+rules already use, generalized to attributes.
+
+Any keyword (include or exclude) may instead be an ORDERED PATTERN: several terms \
+separated by " ... ", e.g. "pepper ... sweet ... red" -- matches when ALL the terms \
+appear, in that order, anywhere in the text, ignoring words between them. Use this \
+instead of a plain substring when several word orderings are all valid for the same \
+concept, instead of listing one keyword per observed ordering.
 
 Attributes MUST be conceptually distinct from each other (avoid proposing two \
 attributes that are near-synonyms — this violates the Fellegi-Sunter conditional \
@@ -565,6 +593,17 @@ correlated pair should usually be dropped or merged), and "evaluation":
     converge back toward best_round_so_far's attribute set (e.g. keep what it kept, \
     undo a recent drop/redefine) rather than continuing to explore in a new direction \
     on top of a regression. The more negative f1_delta is, the stronger that signal.
+  - "nutrient_deviation" (may be absent -- only present when real nutrition-facts data \
+    was available to compare): "mean_deviation" (0 = identical nutrient values, larger \
+    = more different, across this round's actual shipped matches) and \
+    "pct_high_deviation" (fraction of those matches with substantially different \
+    nutrition facts on the two sides). This is a SEPARATE, independent signal from \
+    everything else above -- all of which are text-derived (keyword agreement, \
+    correlation, the calibration holdout) and can all agree a match "looks right" even \
+    when the two sides' real nutrition facts disagree. A high pct_high_deviation means \
+    some of what this round is shipping is textually plausible but nutritionally wrong \
+    -- treat it as real evidence an attribute isn't discriminating correctly, alongside \
+    (not instead of) the text-based signals.
 
 Reply with ONLY a JSON object:
 {
@@ -679,7 +718,15 @@ not propose anything else, and do not repeat attributes not listed there.
 For each, specify how to compute it on each side as a keyword-based rule (simple \
 case-insensitive substring matching against the block's text fields -- you are \
 proposing keyword lists and, for categorical attributes, category values, not \
-writing code). You will be shown "sample_candidate_pairs" (a few dozen real (FNDDS \
+writing code). A boolean attribute (or, for a categorical attribute, one category) \
+may also specify "fndds_exclude_keywords"/"catalog_exclude_keywords" alongside its \
+fndds_keywords/catalog_keywords -- optional, omit unless needed; a keyword match is \
+suppressed when an exclude keyword ALSO occurs in the same text (e.g. "fresh" \
+excluding "frozen", so "fresh-frozen" doesn't get marked fresh). Any keyword (include \
+or exclude) may instead be an ORDERED PATTERN: several terms separated by " ... ", \
+e.g. "pepper ... sweet ... red" -- matches when ALL the terms appear, in that order, \
+anywhere in the text, ignoring words between them; use this instead of one keyword \
+per observed word ordering. You will be shown "sample_candidate_pairs" (a few dozen real (FNDDS \
 description, OFF product name) pairs from this block), "field_stats" (may be absent: \
 the most common real category/brand values within this block's population -- ground \
 categorical attribute values in these), and "candidate_terms" (may be absent: tokens \

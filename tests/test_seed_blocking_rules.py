@@ -44,6 +44,33 @@ def test_empty_keywords_matches_nothing():
     assert not _member(empty_rule, "fndds", "Yogurt, plain")
 
 
+# -- ordered/gapped keyword patterns ------------------------------------------------
+
+PEPPER_RULE = {
+    "fndds": {"keywords": ["pepper ... sweet ... red"], "exclude_keywords": []},
+    "catalog": {"keywords": ["pepper ... sweet ... red"], "exclude_keywords": []},
+}
+
+
+def test_ordered_pattern_keyword_matches_terms_in_order_with_gaps():
+    # TB-1952's own motivating example (p.10).
+    assert _member(PEPPER_RULE, "fndds", "PEPPER very SWEET cherry RED")
+    assert _member(PEPPER_RULE, "fndds", "PEPPER extra SWEET rosy RED")
+
+
+def test_ordered_pattern_keyword_does_not_match_reordered_text():
+    assert not _member(PEPPER_RULE, "fndds", "RED SWEET PEPPER")
+
+
+def test_ordered_pattern_keyword_as_exclude_suppresses_a_broader_include():
+    rule = {
+        "fndds": {"keywords": ["pepper"], "exclude_keywords": ["pepper ... jelly"]},
+        "catalog": {"keywords": ["pepper"], "exclude_keywords": ["pepper ... jelly"]},
+    }
+    assert _member(rule, "fndds", "Red pepper")
+    assert not _member(rule, "fndds", "Pepper flavored jelly candy")
+
+
 # -- structured category predicate ------------------------------------------------
 
 

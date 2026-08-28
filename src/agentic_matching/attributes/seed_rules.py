@@ -6,9 +6,20 @@ can be edited by a domain expert without touching Python:
 
   - SEED_ATTRIBUTES["yogurt"]: the complete, immutable attribute set given
     verbatim in the project's vision document (is_greek, is_plain, is_drink,
-    is_baby, fruit_flavored, contains_cereal, fat_level). No seed is
-    provided for "beans" or "breaded_vegetables"; those attribute sets are
-    left for the LLM agent loop to propose from scratch, as intended.
+    is_baby, fruit_flavored, contains_cereal, fat_level). "Immutable" is
+    about this set of seven concepts, not a freeze on each one's exact
+    keyword list: is_plain carries fndds_exclude_keywords/
+    catalog_exclude_keywords (see attributes/rules.py's apply_attribute)
+    reusing fruit_flavored's own keyword vocabulary, so a record whose
+    catalog text merely uses "natural"/"nature" as a marketing claim (e.g.
+    "Natural Strawberry Yogurt") doesn't also register as plain. This is a
+    real, named failure mode in USDA/ERS's own retail-to-nutrition-database
+    linking work (technical bulletin TB-1952, "implicit alternatives and
+    missing defaults": a phrase present on one attribute but not explicitly
+    negated on records that don't have it) -- they note wanting, but not
+    having, a way to express this in their search-table mechanism. No seed
+    is provided for "beans" or "breaded_vegetables"; those attribute sets
+    are left for the LLM agent loop to propose from scratch, as intended.
 
   - SEED_ATTRIBUTE_NOTES: freeform prompt fragments for blocks that need
     domain guidance the structured {name, kind,

@@ -8,6 +8,14 @@ An attribute definition (as produced by llm/prompts.py's attribute schema) is ei
   - categorical:  {"kind": "categorical", "categories": {cat_name: {"fndds_keywords":
                    [...], "catalog_keywords": [...]}, ...}}
 
+Either kind may also carry `{side}_exclude_keywords` alongside `{side}_keywords`
+(per category, for a categorical attribute) -- optional, defaults to none. A keyword
+match is only counted if none of that side's exclude_keywords also match the same
+text. This mirrors blocking/rules.py's exclude_keywords, generalized to attributes:
+real matching heuristics are often conditional, not just "contains this word" (e.g.
+an is_fresh attribute matching "fresh" should not fire on "fresh-frozen" or "made
+from frozen, tastes fresh" -- see apply_attribute's docstring).
+
 This module is the single place that turns a definition + a side's raw text into a
 value, so attributes/metrics.py's correlation check and linking/splink_model.py's
 comparison construction stay consistent.
@@ -17,7 +25,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Literal
+
+from agentic_matching.keyword_patterns import is_ordered_pattern, ordered_pattern_regex
 
 log = logging.getLogger(__name__)
 
@@ -81,18 +92,40 @@ def filter_valid_attributes(attrs: list[dict[str, Any]]) -> list[dict[str, Any]]
     return kept
 
 
+def _keyword_matches(text_l: str, kw: str) -> bool:
+    """A single keyword's match check -- see keyword_patterns.py's module docstring
+    for the "term ... term ... term" ordered-pattern convention this also handles."""
+    if is_ordered_pattern(kw):
+        return re.search(ordered_pattern_regex(kw), text_l) is not None
+    return kw.lower() in text_l
+
+
+def _matches(text_l: str, keywords: list[str]) -> bool:
+    return any(_keyword_matches(text_l, kw) for kw in keywords if kw)
+
+
 def apply_attribute(attr: dict[str, Any], text: str | None, side: Side) -> Any:
-    """Compute one attribute's value for one record's text on one side."""
+    """Compute one attribute's value for one record's text on one side.
+
+    An exclude_keywords match suppresses an otherwise-matching keyword, the same
+    "include AND NOT exclude" semantics blocking/rules.py's exclude_keywords already
+    has. Real motivating case (see USDA/ERS's own Purchase to Plate linkage process):
+    an is_fresh attribute matching "fresh" needs to NOT fire on "fresh-frozen" or
+    "made from frozen, tastes fresh" -- a plain keyword-only match can't express that
+    distinction, but "fresh" include + "frozen" exclude can. Only suppresses a match
+    it would otherwise have made; a category with no matching include keyword is
+    unaffected by its exclude_keywords one way or the other."""
     text_l = (text or "").lower()
     key = f"{side}_keywords"
+    exclude_key = f"{side}_exclude_keywords"
     if attr["kind"] == "boolean":
         kws = attr.get(key, [])
-        return bool(kws) and any(kw.lower() in text_l for kw in kws if kw)
+        return bool(kws) and _matches(text_l, kws) and not _matches(text_l, attr.get(exclude_key, []))
     if attr["kind"] == "categorical":
         fallback_category = None
         for cat_name, cat_def in attr.get("categories", {}).items():
             kws = cat_def.get(key, [])
-            if kws and any(kw.lower() in text_l for kw in kws if kw):
+            if kws and _matches(text_l, kws) and not _matches(text_l, cat_def.get(exclude_key, [])):
                 return cat_name
             if not cat_def.get("fndds_keywords") and not cat_def.get("catalog_keywords"):
                 fallback_category = cat_name

@@ -31,6 +31,7 @@ constraints" section for the verified numbers this was checked against.
 from __future__ import annotations
 
 from agentic_matching.catalog_source import ACTIVE_CATALOG_SOURCE
+from agentic_matching.keyword_patterns import is_ordered_pattern, ordered_pattern_regex
 
 from typing import Any, Literal
 
@@ -56,18 +57,25 @@ NEVER_USEFUL_KEYWORDS = {
 }
 
 
+def _keyword_clause_sql(text_col_lower: str, kw: str) -> str:
+    """One keyword's SQL clause -- a plain LIKE substring check, or (see
+    keyword_patterns.py's module docstring) a `regexp_matches` ordered/gapped-pattern
+    check when `kw` contains "..."."""
+    if is_ordered_pattern(kw):
+        pattern = ordered_pattern_regex(kw).replace("'", "''")
+        return f"regexp_matches({text_col_lower}, '{pattern}')"
+    escaped = kw.lower().replace("'", "''")
+    return f"{text_col_lower} LIKE '%{escaped}%'"
+
+
 def _side_predicate_sql(
     side_rule: dict[str, Any],
     text_col: str,
     category_col: str | None = None,
     category_kind: Literal["exact", "array_contains"] = "exact",
 ) -> str:
-    keywords = [
-        k.lower().replace("'", "''")
-        for k in side_rule.get("keywords", [])
-        if k and k.strip().lower() not in NEVER_USEFUL_KEYWORDS
-    ]
-    excludes = [k.lower().replace("'", "''") for k in side_rule.get("exclude_keywords", []) if k]
+    keywords = [k for k in side_rule.get("keywords", []) if k and k.strip().lower() not in NEVER_USEFUL_KEYWORDS]
+    excludes = [k for k in side_rule.get("exclude_keywords", []) if k]
     categories = [c.replace("'", "''") for c in side_rule.get("categories", []) if c]
 
     # `keywords`/`excludes` are already lowercased above; `text_col` itself is not
@@ -95,7 +103,7 @@ def _side_predicate_sql(
 
     clauses = []
     if keywords:
-        include = " OR ".join(f"{text_col_lower} LIKE '%{kw}%'" for kw in keywords)
+        include = " OR ".join(_keyword_clause_sql(text_col_lower, kw) for kw in keywords)
         clauses.append(f"({include})")
     if categories and category_col:
         if category_kind == "array_contains":
@@ -115,7 +123,7 @@ def _side_predicate_sql(
     # for the precision win expected on a real deployment's more complete catalog.
     sql = "(" + " AND ".join(clauses) + ")"
     if excludes:
-        exclude = " OR ".join(f"{text_col_lower} LIKE '%{kw}%'" for kw in excludes)
+        exclude = " OR ".join(_keyword_clause_sql(text_col_lower, kw) for kw in excludes)
         sql = f"({sql} AND NOT ({exclude}))"
     return sql
 
